@@ -1,12 +1,15 @@
 import io
 import os
+import re
 import unicodedata
+import urllib.request
 from datetime import datetime
 
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
 from fpdf import FPDF
+from PIL import Image
 
 # -----------------------------------------------------------------------
 # PALETA (sem azul — cores do clube: vermelho, preto, branco, cinza neutro)
@@ -27,6 +30,14 @@ NOME_APP = "Sport Club Internacional: Avaliação Fisioterapêutica"
 # cabeçalho e no PDF. Sem o arquivo, o app funciona normalmente, só sem a
 # imagem do escudo.
 LOGO_PATH = "assets/escudo.png"
+
+# Silhueta usada no "mapa de lesões". Foi desenhada exatamente no sistema
+# de coordenadas x: -3..3 / y: 0..10 (proporção 6:10) — se for substituída,
+# a imagem nova precisa manter essa mesma proporção e enquadramento, senão
+# os marcadores de lesão saem do lugar certo no corpo.
+CORPO_IMAGE_PATH = "assets/corpo.png"
+CORPO_X_RANGE = (-3, 3)
+CORPO_Y_RANGE = (0, 10)
 
 
 def get_credentials():
@@ -350,12 +361,169 @@ def obter_avaliacao_anterior(df_atleta, ano, av):
     return historico.iloc[posicao[0] - 1]
 
 
-def mostrar_imagem(atleta):
+def obter_url_foto(atleta):
+    """Retorna a URL da foto do atleta cadastrada na planilha, ou None."""
     foto = df_fotos[df_fotos["Nome"] == atleta]
     if not foto.empty and "imagem" in foto.columns:
         img = foto["imagem"].values[0]
         if isinstance(img, str) and img.startswith("http"):
-            st.image(img, width=120)
+            return img
+    return None
+
+
+def mostrar_imagem(atleta):
+    url = obter_url_foto(atleta)
+    if url:
+        st.image(url, width=120)
+
+
+# -----------------------------------------------------------------------
+# MAPA DE LESÕES (silhueta do corpo com as lesões marcadas)
+# -----------------------------------------------------------------------
+# Coordenada aproximada de cada região no diagrama (lado direito do corpo;
+# o lado esquerdo é o espelho em x). Primeiro tentamos casar pelo nome
+# depois do "código - " (ex: "F - Pé" -> "pé"), checando os nomes mais
+# longos/específicos primeiro pra "panturrilha" não ser engolida por um
+# match parcial de "perna", etc. Uma região que não bater com nada da
+# lista não é descartada — vira uma linha de texto abaixo do diagrama, pra
+# nenhuma lesão sumir silenciosamente.
+REGIOES_CORPO = {
+    "cabeca": (0, 9.05),
+    "face": (0, 9.05),
+    "rosto": (0, 9.05),
+    "pescoco": (0, 8.6),
+    "ombro": (0.85, 8.35),
+    "antebraco": (1.45, 6.0),
+    "braco": (1.15, 7.55),
+    "cotovelo": (1.55, 6.75),
+    "punho": (1.35, 5.35),
+    "mao": (1.3, 5.05),
+    "torax": (0, 7.8),
+    "peito": (0, 7.8),
+    "abdominal": (0, 6.7),
+    "abdomen": (0, 6.7),
+    "costas": (0, 7.2),
+    "dorso": (0, 7.2),
+    "coluna": (0, 7.0),
+    "quadril": (0.5, 5.6),
+    "virilha": (0, 5.5),
+    "pubis": (0, 5.5),
+    "posterior de coxa": (0.55, 4.4),
+    "coxa": (0.55, 4.4),
+    "joelho": (0.62, 3.2),
+    "panturrilha": (0.62, 1.9),
+    "perna": (0.62, 1.9),
+    "tornozelo": (0.62, 0.75),
+    "calcanhar": (0.62, 0.45),
+    "pe": (0.62, 0.5),
+}
+
+_ORDEM_REGIOES_CORPO = sorted(REGIOES_CORPO.keys(), key=len, reverse=True)
+
+
+def localizar_no_corpo(regiao_valor, lateralidade_valor):
+    """Converte 'Regiao_do_corpo' + 'Lateralidade' numa coordenada (x, y)
+    do diagrama, ou None se a região não for reconhecida."""
+    if regiao_valor is None or (isinstance(regiao_valor, float) and pd.isna(regiao_valor)):
+        return None
+
+    texto = _remover_acentos(str(regiao_valor)).lower()
+    if " - " in texto:
+        texto = texto.split(" - ", 1)[1]
+
+    # checagem por palavra inteira (não por substring solta) — senão nomes
+    # curtos como "pe" ou "mao" davam falso positivo dentro de palavras
+    # como "mapeada" ou "traumao".
+    coordenada = None
+    for nome in _ORDEM_REGIOES_CORPO:
+        if re.search(r"\b" + re.escape(nome) + r"\b", texto):
+            coordenada = REGIOES_CORPO[nome]
+            break
+
+    if coordenada is None:
+        return None
+
+    x, y = coordenada
+    lateral = _remover_acentos(str(lateralidade_valor or "")).lower()
+    if lateral.startswith("esq"):
+        x = -x
+
+    return (x, y)
+
+
+def montar_mapa_lesoes(lesoes_df):
+    """Monta a figura do diagrama do corpo com as lesões do atleta
+    marcadas. Retorna (figura, lista_de_lesoes_sem_regiao_reconhecida)."""
+
+    fig = go.Figure()
+
+    if os.path.exists(CORPO_IMAGE_PATH):
+        imagem_corpo = Image.open(CORPO_IMAGE_PATH)
+        fig.add_layout_image(dict(
+            source=imagem_corpo,
+            xref="x", yref="y",
+            x=CORPO_X_RANGE[0], y=CORPO_Y_RANGE[1],
+            sizex=CORPO_X_RANGE[1] - CORPO_X_RANGE[0],
+            sizey=CORPO_Y_RANGE[1] - CORPO_Y_RANGE[0],
+            sizing="stretch",
+            layer="below",
+        ))
+
+    pontos_x, pontos_y, textos = [], [], []
+    nao_localizadas = []
+
+    for _, row in lesoes_df.iterrows():
+        coordenada = localizar_no_corpo(row.get("Regiao_do_corpo"), row.get("Lateralidade"))
+        diagnostico = row.get("Diagnostico")
+        rotulo = str(diagnostico) if pd.notna(diagnostico) else "Lesão"
+
+        if coordenada is None:
+            nao_localizadas.append(rotulo)
+            continue
+
+        detalhe = f"<b>{rotulo}</b>"
+        for coluna, prefixo in [
+            ("Tipo_da_lesão", ""),
+            ("Lateralidade", ""),
+            ("Data_da_lesão", "Data: "),
+            ("Tempo_de_afastamento", "Afastamento: "),
+        ]:
+            valor = row.get(coluna)
+            if valor is not None and pd.notna(valor):
+                detalhe += f"<br>{prefixo}{valor}"
+
+        pontos_x.append(coordenada[0])
+        pontos_y.append(coordenada[1])
+        textos.append(detalhe)
+
+    if pontos_x:
+        fig.add_trace(go.Scatter(
+            x=pontos_x, y=pontos_y,
+            mode="markers",
+            marker=dict(
+                size=24,
+                color=COR_PRIMARIA,
+                line=dict(color="white", width=2),
+                opacity=0.88,
+            ),
+            hovertext=textos,
+            hoverinfo="text",
+        ))
+
+    fig.update_xaxes(visible=False, range=list(CORPO_X_RANGE), fixedrange=True)
+    fig.update_yaxes(
+        visible=False, range=list(CORPO_Y_RANGE), fixedrange=True,
+        scaleanchor="x", scaleratio=1,
+    )
+    fig.update_layout(
+        height=520,
+        margin=dict(l=10, r=10, t=10, b=10),
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        showlegend=False,
+    )
+
+    return fig, nao_localizadas
 
 
 # -----------------------
@@ -392,7 +560,18 @@ def _adicionar_grade_imagens(pdf, figuras, n_cols=2, largura_px=560, altura_px=3
     pdf.set_y(y + 4)
 
 
-def gerar_pdf(atleta, ano, av, dados, dados_anteriores, figuras_mob, figuras_flex, fig_radar, lesoes_df):
+def _baixar_imagem_bytes(url, timeout=6):
+    """Baixa uma imagem de uma URL pra usar no PDF. Retorna None (em vez de
+    quebrar o relatório) se a foto não puder ser baixada por qualquer
+    motivo — rede instável, link quebrado, etc."""
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            return resp.read()
+    except Exception:
+        return None
+
+
+def gerar_pdf(atleta, ano, av, dados, dados_anteriores, figuras_mob, figuras_flex, fig_radar, fig_mapa_lesoes, lesoes_df):
 
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=15)
@@ -407,6 +586,19 @@ def gerar_pdf(atleta, ano, av, dados, dados_anteriores, figuras_mob, figuras_fle
         texto_x = 38
     else:
         texto_x = 10
+
+    # foto do atleta, alinhada à direita do banner
+    url_foto = obter_url_foto(atleta)
+    if url_foto:
+        foto_bytes = _baixar_imagem_bytes(url_foto)
+        if foto_bytes:
+            try:
+                img_pil = Image.open(io.BytesIO(foto_bytes))
+                altura_foto = 26
+                largura_foto = altura_foto * (img_pil.width / img_pil.height)
+                pdf.image(io.BytesIO(foto_bytes), x=210 - 8 - largura_foto, y=3, h=altura_foto)
+            except Exception:
+                pass
 
     pdf.set_xy(texto_x, 8)
     pdf.set_text_color(255, 255, 255)
@@ -460,6 +652,19 @@ def gerar_pdf(atleta, ano, av, dados, dados_anteriores, figuras_mob, figuras_fle
     pdf.cell(0, 7, linha_variacao("SHT Esquerda", "SHT_esquerda"), ln=True)
     pdf.cell(0, 7, f"% SHT: {format_percent(dados.get('%_SHT'))}", ln=True)
     pdf.ln(4)
+
+    titulo_secao("Mapa de lesoes")
+    if lesoes_df.empty:
+        pdf.set_font("Helvetica", "", 10)
+        pdf.cell(0, 6, "Nenhuma lesao registrada para esse atleta.", ln=True)
+    else:
+        png_mapa = fig_mapa_lesoes.to_image(format="png", width=440, height=560, scale=2)
+        largura_mm = 90
+        altura_mm = largura_mm * (560 / 440)
+        if pdf.get_y() + altura_mm > 280:
+            pdf.add_page()
+        pdf.image(io.BytesIO(png_mapa), x=(210 - largura_mm) / 2, w=largura_mm)
+        pdf.set_y(pdf.get_y() + altura_mm + 4)
 
     _tabela_lesoes_pdf(pdf, lesoes_df, titulo_secao)
 
@@ -642,6 +847,9 @@ colunas_remover = [
 lesoes = lesoes.drop(columns=[c for c in colunas_remover if c in lesoes.columns], errors="ignore")
 lesoes = lesoes.iloc[:, 1:] if lesoes.shape[1] > 1 else lesoes
 
+# mapa de lesões (mesma figura reaproveitada na tela e no PDF)
+fig_mapa_lesoes, lesoes_sem_local = montar_mapa_lesoes(lesoes)
+
 # -----------------------
 # Z-SCORE (figura criada aqui para poder ser reaproveitada no PDF)
 # -----------------------
@@ -686,7 +894,7 @@ fig_radar.update_layout(
 with st.spinner("Gerando relatório em PDF..."):
     pdf_bytes = gerar_pdf(
         atleta, ano, av, dados, dados_anteriores,
-        figuras_mob, figuras_flex, fig_radar, lesoes,
+        figuras_mob, figuras_flex, fig_radar, fig_mapa_lesoes, lesoes,
     )
 
 st.download_button(
@@ -754,7 +962,23 @@ st.markdown("---")
 # -----------------------
 # LESÕES
 # -----------------------
-st.subheader("Lesões")
+st.subheader("Mapa de lesões")
+
+with st.container(border=True):
+    if lesoes.empty:
+        st.info("Nenhuma lesão registrada para esse atleta.")
+    else:
+        st.caption("Passe o mouse sobre os pontos vermelhos para ver os detalhes de cada lesão. O mapa mostra o histórico completo do atleta, não só a avaliação selecionada.")
+        st.plotly_chart(fig_mapa_lesoes, use_container_width=True)
+        if lesoes_sem_local:
+            st.caption(
+                "Sem localização reconhecida no diagrama ainda (aparecem só aqui, não sumiram): "
+                + ", ".join(lesoes_sem_local)
+            )
+
+st.markdown("---")
+
+st.subheader("Lesões (tabela)")
 
 with st.container(border=True):
     if lesoes.empty:
