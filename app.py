@@ -4,22 +4,6 @@ import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
 
-# -----------------------
-# LOGIN
-# -----------------------
-# As credenciais NÃO ficam mais escritas no código. Elas são lidas de
-# variáveis de ambiente (DASHBOARD_USER / DASHBOARD_PASSWORD).
-#
-# No Render: Dashboard do serviço -> Environment -> Add Environment Variable
-#   DASHBOARD_USER = fisiointer
-#   DASHBOARD_PASSWORD = <defina uma senha nova, essa antiga foi exposta no GitHub>
-#
-# Para rodar localmente, defina as mesmas variáveis no terminal antes de
-# iniciar o Streamlit, por exemplo:
-#   export DASHBOARD_USER=fisiointer
-#   export DASHBOARD_PASSWORD=minha_senha
-#   streamlit run app.py
-
 
 def get_credentials():
     user = os.environ.get("DASHBOARD_USER")
