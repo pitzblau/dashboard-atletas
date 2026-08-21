@@ -1,3 +1,4 @@
+import io
 import os
 from datetime import datetime
 
@@ -18,21 +19,13 @@ COR_GRADE = "#E1E0D9"          # linhas de grade
 COR_EIXO = "#C3C2B7"           # eixo / contorno
 COR_SUPERFICIE = "#FCFCFB"     # fundo dos gráficos
 
-# -----------------------
-# LOGIN
-# -----------------------
-# As credenciais NÃO ficam mais escritas no código. Elas são lidas de
-# variáveis de ambiente (DASHBOARD_USER / DASHBOARD_PASSWORD).
-#
-# No Render: Dashboard do serviço -> Environment -> Add Environment Variable
-#   DASHBOARD_USER = fisiointer
-#   DASHBOARD_PASSWORD = <sua senha>
-#
-# Para rodar localmente, defina as mesmas variáveis no terminal antes de
-# iniciar o Streamlit, por exemplo:
-#   export DASHBOARD_USER=fisiointer
-#   export DASHBOARD_PASSWORD=minha_senha
-#   streamlit run app.py
+NOME_APP = "Sport Club Internacional: Avaliações"
+
+# Coloque o escudo do clube (PNG, fundo transparente de preferência) neste
+# caminho dentro do repositório para ele aparecer na barra lateral, no
+# cabeçalho e no PDF. Sem o arquivo, o app funciona normalmente, só sem a
+# imagem do escudo.
+LOGO_PATH = "assets/escudo.png"
 
 
 def get_credentials():
@@ -76,7 +69,7 @@ def check_login():
 check_login()
 
 
-st.set_page_config(layout="wide", page_title="Dashboard Atletas", page_icon="🦵")
+st.set_page_config(layout="wide", page_title=NOME_APP, page_icon="🔴")
 
 # CSS leve só para espaçamento dos cartões (não depende de estrutura interna
 # do Streamlit, então não quebra em atualizações de versão).
@@ -199,10 +192,14 @@ def gauge(valor, titulo, min_val=0, max_val=100, valor_anterior=None):
     indicator_kwargs = dict(
         mode="gauge+number",
         value=val,
-        number={'font': {'size': 26, 'color': COR_TEXTO}},
-        title={'text': f"<b>{titulo}</b>", 'font': {'size': 15, 'color': COR_TEXTO_SECUNDARIO}},
+        number={'font': {'size': 30, 'color': COR_TEXTO}},
+        title={'text': f"<b>{titulo}</b>", 'font': {'size': 16, 'color': COR_TEXTO_SECUNDARIO}},
         gauge={
-            'axis': {'range': [min_val, max_val], 'tickcolor': COR_EIXO, 'tickfont': {'color': COR_MUTED, 'size': 10}},
+            'axis': {
+                'range': [min_val, max_val],
+                'tickcolor': COR_EIXO,
+                'tickfont': {'color': COR_MUTED, 'size': 11},
+            },
             'bar': {'color': COR_PRIMARIA, 'thickness': 0.75},
             'bgcolor': COR_SUPERFICIE,
             'borderwidth': 1,
@@ -219,48 +216,51 @@ def gauge(valor, titulo, min_val=0, max_val=100, valor_anterior=None):
             'valueformat': '.1%',
             'increasing': {'color': COR_MUTED},
             'decreasing': {'color': COR_MUTED},
-            'font': {'size': 14},
+            'font': {'size': 15},
         }
 
     fig = go.Figure(go.Indicator(**indicator_kwargs))
     # Altura e margens generosas: o número + a variação % ficam empilhados
-    # logo abaixo do arco do gauge, e precisam de espaço vertical suficiente
-    # para não serem cortados.
+    # logo abaixo do arco do gauge, e a etiqueta "100" no fim do eixo
+    # precisa de espaço na lateral para não ser cortada.
     fig.update_layout(
-        height=290,
-        margin=dict(l=15, r=15, t=55, b=45),
+        height=300,
+        margin=dict(l=30, r=30, t=55, b=45),
         paper_bgcolor="rgba(0,0,0,0)",
         font=dict(color=COR_TEXTO),
     )
     return fig
 
 
-def render_gauges(variaveis, n_cols):
-    """Desenha uma grade de gauges, n_cols por linha, mostrando o valor
-    atual e, logo ao lado, a variação percentual (número menor e mais
-    claro) em relação à avaliação anterior do mesmo atleta, quando existir.
+def montar_gauges(variaveis):
+    """Cria as figuras de gauge (valor + variação % vs. avaliação anterior)
+    para uma lista de variáveis. Retorna [(nome, fig), ...] — usado tanto
+    para exibir na tela quanto para montar o PDF, garantindo que o PDF
+    mostre exatamente os mesmos gráficos do site."""
+    figuras = []
 
-    Cada item de `variaveis` é (coluna_dados, rótulo) ou
-    (coluna_dados, rótulo, min, max).
-    """
-    for i in range(0, len(variaveis), n_cols):
+    for item in variaveis:
+        if len(item) == 4:
+            var, nome, min_v, max_v = item
+        else:
+            var, nome = item
+            min_v, max_v = 0, 100
+
+        valor_anterior = dados_anteriores.get(var) if dados_anteriores is not None else None
+        figuras.append((nome, gauge(dados.get(var), nome, min_v, max_v, valor_anterior)))
+
+    return figuras
+
+
+def render_gauges(figuras, n_cols):
+    """Desenha uma grade de gauges já prontos, n_cols por linha."""
+    for i in range(0, len(figuras), n_cols):
         cols = st.columns(n_cols)
-        linha = variaveis[i:i + n_cols]
+        linha = figuras[i:i + n_cols]
 
-        for col, item in zip(cols, linha):
-            if len(item) == 4:
-                var, nome, min_v, max_v = item
-            else:
-                var, nome = item
-                min_v, max_v = 0, 100
-
-            valor_anterior = dados_anteriores.get(var) if dados_anteriores is not None else None
-
+        for col, (nome, fig) in zip(cols, linha):
             with col:
-                st.plotly_chart(
-                    gauge(dados.get(var), nome, min_v, max_v, valor_anterior),
-                    use_container_width=True,
-                )
+                st.plotly_chart(fig, use_container_width=True)
 
 
 def obter_avaliacao_anterior(df_atleta, ano, av):
@@ -285,23 +285,93 @@ def mostrar_imagem(atleta):
 
 
 # -----------------------
-# RELATÓRIO EM PDF
+# RELATÓRIO EM PDF (usa as mesmas figuras mostradas na tela)
 # -----------------------
-def gerar_pdf(atleta, ano, av, dados, dados_anteriores, variaveis_mob, variaveis_flex, lesoes_df):
+def _adicionar_grade_imagens(pdf, figuras, n_cols=2, largura_px=560, altura_px=340, escala=2):
+    margem = 12
+    gap = 6
+    largura_util = 210 - 2 * margem
+    largura_mm = (largura_util - gap * (n_cols - 1)) / n_cols
+    altura_mm = largura_mm * (altura_px / largura_px)
+
+    x0 = margem
+    x = x0
+    y = pdf.get_y()
+
+    for idx, (_, fig) in enumerate(figuras):
+        if y + altura_mm > 280:
+            pdf.add_page()
+            y = 15
+
+        png = fig.to_image(format="png", width=largura_px, height=altura_px, scale=escala)
+        pdf.image(io.BytesIO(png), x=x, y=y, w=largura_mm)
+
+        if (idx + 1) % n_cols == 0:
+            x = x0
+            y += altura_mm
+        else:
+            x += largura_mm + gap
+
+    if len(figuras) % n_cols != 0:
+        y += altura_mm
+
+    pdf.set_y(y + 4)
+
+
+def gerar_pdf(atleta, ano, av, dados, dados_anteriores, figuras_mob, figuras_flex, fig_radar, lesoes_df):
 
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=15)
     pdf.add_page()
 
-    pdf.set_font("Helvetica", "B", 18)
-    pdf.set_text_color(*COR_PRIMARIA_RGB)
-    pdf.cell(0, 10, f"Relatorio - {atleta}", ln=True)
+    # Banner de cabeçalho, no mesmo estilo do site
+    pdf.set_fill_color(*COR_PRIMARIA_RGB)
+    pdf.rect(0, 0, 210, 32, style="F")
+
+    if os.path.exists(LOGO_PATH):
+        pdf.image(LOGO_PATH, x=10, y=6, h=20)
+        texto_x = 34
+    else:
+        texto_x = 10
+
+    pdf.set_xy(texto_x, 8)
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Helvetica", "B", 16)
+    pdf.cell(0, 8, atleta, ln=True)
+    pdf.set_x(texto_x)
+    pdf.set_font("Helvetica", "", 11)
+    pdf.cell(0, 6, f"Ano {ano}  |  Avaliacao {av}", ln=True)
+    pdf.set_x(texto_x)
+    pdf.set_font("Helvetica", "", 9)
+    gerado_em = f"Relatorio gerado em {datetime.now().strftime('%d/%m/%Y %H:%M')}"
+    pdf.cell(0, 5, gerado_em, ln=True)
 
     pdf.set_text_color(0, 0, 0)
+    pdf.set_y(38)
+
+    def titulo_secao(texto):
+        pdf.set_font("Helvetica", "B", 13)
+        pdf.set_text_color(*COR_PRIMARIA_RGB)
+        pdf.cell(0, 9, texto, ln=True)
+        pdf.set_text_color(0, 0, 0)
+
+    titulo_secao("Mobilidade")
+    _adicionar_grade_imagens(pdf, figuras_mob, n_cols=2)
+
+    titulo_secao("Flexibilidade")
+    _adicionar_grade_imagens(pdf, figuras_flex, n_cols=2)
+
+    titulo_secao("Z-score")
+    png_radar = fig_radar.to_image(format="png", width=520, height=420, scale=2)
+    largura_mm = 110
+    altura_mm = largura_mm * (420 / 520)
+    if pdf.get_y() + altura_mm > 280:
+        pdf.add_page()
+    pdf.image(io.BytesIO(png_radar), x=(210 - largura_mm) / 2, w=largura_mm)
+    pdf.set_y(pdf.get_y() + altura_mm + 6)
+
+    titulo_secao("SHT")
     pdf.set_font("Helvetica", "", 11)
-    pdf.cell(0, 7, f"Ano: {ano}  |  Avaliacao: {av}", ln=True)
-    pdf.cell(0, 7, f"Gerado em: {datetime.now().strftime('%d/%m/%Y %H:%M')}", ln=True)
-    pdf.ln(4)
 
     def linha_variacao(nome, var):
         valor = safe(dados.get(var))
@@ -312,55 +382,22 @@ def gerar_pdf(atleta, ano, av, dados, dados_anteriores, variaveis_mob, variaveis
             texto += f"   ({variacao:+.1f}% vs. avaliacao anterior)"
         return texto
 
-    def secao(titulo, variaveis):
-        pdf.set_font("Helvetica", "B", 13)
-        pdf.set_text_color(*COR_PRIMARIA_RGB)
-        pdf.cell(0, 8, titulo, ln=True)
-        pdf.set_text_color(0, 0, 0)
-        pdf.set_font("Helvetica", "", 10)
-        for item in variaveis:
-            var, nome = item[0], item[1]
-            pdf.cell(0, 6, linha_variacao(nome, var), ln=True)
-        pdf.ln(3)
+    pdf.cell(0, 7, linha_variacao("SHT Direita", "SHT_direita"), ln=True)
+    pdf.cell(0, 7, linha_variacao("SHT Esquerda", "SHT_esquerda"), ln=True)
+    pdf.cell(0, 7, f"% SHT: {format_percent(dados.get('%_SHT'))}", ln=True)
+    pdf.ln(4)
 
-    secao("Mobilidade", variaveis_mob)
-    secao("Flexibilidade", variaveis_flex)
-
-    pdf.set_font("Helvetica", "B", 13)
-    pdf.set_text_color(*COR_PRIMARIA_RGB)
-    pdf.cell(0, 8, "Z-score", ln=True)
-    pdf.set_text_color(0, 0, 0)
-    pdf.set_font("Helvetica", "", 10)
-    z_vars = [
-        ("z_flex_q", "Flex Q"), ("Z_iqt", "IQT"), ("Z_rot_ex", "Rot Ext"),
-        ("Z_rot_in", "Rot Int"), ("Z_ilp", "Ilio"), ("Z_reto_femo", "Reto Fem"),
-        ("Z_dorsi", "Dorsi"), ("Z_adu", "Adutor"),
-    ]
-    for var, nome in z_vars:
-        pdf.cell(0, 6, linha_variacao(nome, var), ln=True)
-    pdf.ln(3)
-
-    pdf.set_font("Helvetica", "B", 13)
-    pdf.set_text_color(*COR_PRIMARIA_RGB)
-    pdf.cell(0, 8, "SHT", ln=True)
-    pdf.set_text_color(0, 0, 0)
-    pdf.set_font("Helvetica", "", 10)
-    pdf.cell(0, 6, linha_variacao("SHT Direita", "SHT_direita"), ln=True)
-    pdf.cell(0, 6, linha_variacao("SHT Esquerda", "SHT_esquerda"), ln=True)
-    pdf.cell(0, 6, f"% SHT: {format_percent(dados.get('%_SHT'))}", ln=True)
-    pdf.ln(3)
-
-    pdf.set_font("Helvetica", "B", 13)
-    pdf.set_text_color(*COR_PRIMARIA_RGB)
-    pdf.cell(0, 8, "Lesoes", ln=True)
-    pdf.set_text_color(0, 0, 0)
+    titulo_secao("Lesoes")
     pdf.set_font("Helvetica", "", 10)
 
     if lesoes_df.empty:
         pdf.cell(0, 6, "Nenhuma lesao registrada para esse atleta.", ln=True)
     else:
+        if pdf.get_y() > 250:
+            pdf.add_page()
+
         colunas = list(lesoes_df.columns)
-        largura_col = max(25, 190 // max(len(colunas), 1))
+        largura_col = max(25, 186 // max(len(colunas), 1))
 
         pdf.set_font("Helvetica", "B", 9)
         for c in colunas:
@@ -380,7 +417,10 @@ def gerar_pdf(atleta, ano, av, dados, dados_anteriores, variaveis_mob, variaveis
 # -----------------------
 # FILTROS
 # -----------------------
-st.sidebar.title("🔴 Dashboard Atletas")
+if os.path.exists(LOGO_PATH):
+    st.sidebar.image(LOGO_PATH, width=70)
+
+st.sidebar.title(NOME_APP)
 st.sidebar.markdown("---")
 st.sidebar.subheader("Filtros")
 
@@ -413,7 +453,7 @@ dados = dados_filtrados.iloc[0]
 dados_anteriores = obter_avaliacao_anterior(df_atleta, ano, av)
 
 # -----------------------
-# VARIÁVEIS (definidas uma vez, usadas nos gauges e no PDF)
+# VARIÁVEIS
 # -----------------------
 variaveis_mob = [
     ("Rot_externa_direita", "Rot Ext D"),
@@ -439,6 +479,10 @@ variaveis_flex = [
     ("Iliopsoas_direita", "Ilio D", -20, 20),
     ("Iliopsoas_esquerda", "Ilio E", -20, 20),
 ]
+
+# figuras dos gauges — geradas uma única vez e reaproveitadas na tela e no PDF
+figuras_mob = montar_gauges(variaveis_mob)
+figuras_flex = montar_gauges(variaveis_flex)
 
 # tabela de lesões filtrada (usada na tela e no PDF)
 lesoes = df_lesoes[df_lesoes["Nome"] == atleta]
@@ -479,7 +523,52 @@ with col2:
 
 st.write("")
 
-pdf_bytes = gerar_pdf(atleta, ano, av, dados, dados_anteriores, variaveis_mob, variaveis_flex, lesoes)
+# -----------------------
+# Z-SCORE (figura criada aqui para poder ser reaproveitada no PDF)
+# -----------------------
+fig_radar = go.Figure()
+
+fig_radar.add_trace(go.Scatterpolar(
+    r=[
+        safe(dados.get("z_flex_q")),
+        safe(dados.get("Z_iqt")),
+        safe(dados.get("Z_rot_ex")),
+        safe(dados.get("Z_rot_in")),
+        safe(dados.get("Z_ilp")),
+        safe(dados.get("Z_reto_femo")),
+        safe(dados.get("Z_dorsi")),
+        safe(dados.get("Z_adu"))
+    ],
+    theta=[
+        "Flex Q", "IQT", "Rot Ext", "Rot Int",
+        "Ilio", "Reto Fem", "Dorsi", "Adutor"
+    ],
+    fill='toself',
+    line=dict(color=COR_PRIMARIA),
+    fillcolor="rgba(200, 16, 46, 0.25)",
+))
+
+fig_radar.update_layout(
+    height=420,
+    paper_bgcolor="rgba(0,0,0,0)",
+    font=dict(color=COR_TEXTO),
+    polar=dict(
+        bgcolor=COR_SUPERFICIE,
+        radialaxis=dict(
+            showticklabels=False,
+            ticks="",
+            gridcolor=COR_GRADE,
+            linecolor=COR_GRADE,
+        ),
+        angularaxis=dict(gridcolor=COR_GRADE, linecolor=COR_GRADE, color=COR_TEXTO_SECUNDARIO),
+    ),
+)
+
+with st.spinner("Gerando relatório em PDF..."):
+    pdf_bytes = gerar_pdf(
+        atleta, ano, av, dados, dados_anteriores,
+        figuras_mob, figuras_flex, fig_radar, lesoes,
+    )
 
 st.download_button(
     label="📄 Baixar relatório em PDF",
@@ -497,7 +586,7 @@ st.subheader("Mobilidade")
 
 with st.container(border=True):
     st.caption("O número menor e mais claro ao lado do valor é a variação percentual em relação à avaliação anterior.")
-    render_gauges(variaveis_mob, n_cols=4)
+    render_gauges(figuras_mob, n_cols=2)
 
 st.markdown("---")
 
@@ -508,7 +597,7 @@ st.subheader("Flexibilidade")
 
 with st.container(border=True):
     st.caption("O número menor e mais claro ao lado do valor é a variação percentual em relação à avaliação anterior.")
-    render_gauges(variaveis_flex, n_cols=3)
+    render_gauges(figuras_flex, n_cols=2)
 
 st.markdown("---")
 
@@ -520,40 +609,7 @@ col_radar, col_sht = st.columns([3, 2])
 with col_radar:
     st.subheader("Z-score")
     with st.container(border=True):
-        fig = go.Figure()
-
-        fig.add_trace(go.Scatterpolar(
-            r=[
-                safe(dados.get("z_flex_q")),
-                safe(dados.get("Z_iqt")),
-                safe(dados.get("Z_rot_ex")),
-                safe(dados.get("Z_rot_in")),
-                safe(dados.get("Z_ilp")),
-                safe(dados.get("Z_reto_femo")),
-                safe(dados.get("Z_dorsi")),
-                safe(dados.get("Z_adu"))
-            ],
-            theta=[
-                "Flex Q", "IQT", "Rot Ext", "Rot Int",
-                "Ilio", "Reto Fem", "Dorsi", "Adutor"
-            ],
-            fill='toself',
-            line=dict(color=COR_PRIMARIA),
-            fillcolor="rgba(200, 16, 46, 0.25)",
-        ))
-
-        fig.update_layout(
-            height=420,
-            paper_bgcolor="rgba(0,0,0,0)",
-            font=dict(color=COR_TEXTO),
-            polar=dict(
-                bgcolor=COR_SUPERFICIE,
-                radialaxis=dict(gridcolor=COR_GRADE, linecolor=COR_GRADE, color=COR_MUTED),
-                angularaxis=dict(gridcolor=COR_GRADE, linecolor=COR_GRADE, color=COR_TEXTO_SECUNDARIO),
-            ),
-        )
-
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(fig_radar, use_container_width=True)
 
 with col_sht:
     st.subheader("SHT")
