@@ -1,15 +1,33 @@
+import os
+
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
 
 # -----------------------
-# LOGIN SIMPLES
+# LOGIN
 # -----------------------
+# As credenciais NÃO ficam mais escritas no código. Elas são lidas de
+# variáveis de ambiente (DASHBOARD_USER / DASHBOARD_PASSWORD).
+#
+# No Render: Dashboard do serviço -> Environment -> Add Environment Variable
+#   DASHBOARD_USER = fisiointer
+#   DASHBOARD_PASSWORD = <defina uma senha nova, essa antiga foi exposta no GitHub>
+#
+# Para rodar localmente, defina as mesmas variáveis no terminal antes de
+# iniciar o Streamlit, por exemplo:
+#   export DASHBOARD_USER=fisiointer
+#   export DASHBOARD_PASSWORD=minha_senha
+#   streamlit run app.py
+
+
+def get_credentials():
+    user = os.environ.get("DASHBOARD_USER")
+    password = os.environ.get("DASHBOARD_PASSWORD")
+    return user, password
+
 
 def check_login():
-
-    USER = "fisiointer"
-    PASSWORD = "1909"
 
     if "logged" not in st.session_state:
         st.session_state.logged = False
@@ -18,11 +36,21 @@ def check_login():
 
         st.title("🔒 Login")
 
+        expected_user, expected_password = get_credentials()
+
+        if not expected_user or not expected_password:
+            st.error(
+                "Login não configurado: defina as variáveis de ambiente "
+                "DASHBOARD_USER e DASHBOARD_PASSWORD (no Render, em "
+                "Environment)."
+            )
+            st.stop()
+
         user = st.text_input("Usuário")
         pwd = st.text_input("Senha", type="password")
 
         if st.button("Entrar"):
-            if user == USER and pwd == PASSWORD:
+            if user == expected_user and pwd == expected_password:
                 st.session_state.logged = True
                 st.rerun()
             else:
@@ -30,51 +58,83 @@ def check_login():
 
         st.stop()
 
+
 check_login()
 
 
-
-
-st.set_page_config(layout="wide")
+st.set_page_config(layout="wide", page_title="Dashboard Atletas", page_icon="🦵")
 
 # -----------------------
 # LOAD DATA
 # -----------------------
-@st.cache_data(ttl=60)
+SHEET_ID_AVALIACAO = "1zpJVSqzEvqaYpuQas_7ShW6qqx53i70KrCWr_4v9bdQ"
+SHEET_ID_FOTOS = "1l5SONJ2sQuY9mwTAAWPtZ6JO3CnGNY-SAQ1CLrpw2Xs"
+SHEET_ID_LESOES = "1iNLQIejI0KZMqJyCKIvVSboED-sV1chaaRYyAF1mK08"
+
+
+@st.cache_data(ttl=300)
 def load_data():
 
-    def load(sheet_id):
+    def load(sheet_id, nome_planilha):
         url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/gviz/tq?tqx=out:csv"
-        return pd.read_csv(url)
+        try:
+            df = pd.read_csv(url)
+        except Exception as e:
+            st.error(
+                f"Não foi possível carregar a planilha '{nome_planilha}'. "
+                f"Verifique sua conexão ou se a planilha ainda está "
+                f"compartilhada como 'qualquer pessoa com o link pode ver'."
+                f"\n\nDetalhe técnico: {e}"
+            )
+            st.stop()
 
-    df_avaliacao = load("1zpJVSqzEvqaYpuQas_7ShW6qqx53i70KrCWr_4v9bdQ")
-    df_fotos = load("1l5SONJ2sQuY9mwTAAWPtZ6JO3CnGNY-SAQ1CLrpw2Xs")
-    df_lesoes = load("1iNLQIejI0KZMqJyCKIvVSboED-sV1chaaRYyAF1mK08")
+        return df.loc[:, ~df.columns.str.contains("Unnamed")]
 
-    df_avaliacao = df_avaliacao.loc[:, ~df_avaliacao.columns.str.contains("Unnamed")]
-    df_fotos = df_fotos.loc[:, ~df_fotos.columns.str.contains("Unnamed")]
-    df_lesoes = df_lesoes.loc[:, ~df_lesoes.columns.str.contains("Unnamed")]
+    df_avaliacao = load(SHEET_ID_AVALIACAO, "Avaliação")
+    df_fotos = load(SHEET_ID_FOTOS, "Fotos")
+    df_lesoes = load(SHEET_ID_LESOES, "Lesões")
+
+    colunas_obrigatorias = {
+        "Avaliação": (df_avaliacao, ["Nome", "Ano", "Av"]),
+        "Fotos": (df_fotos, ["Nome"]),
+        "Lesões": (df_lesoes, ["Nome"]),
+    }
+
+    for nome_planilha, (df, colunas) in colunas_obrigatorias.items():
+        faltando = [c for c in colunas if c not in df.columns]
+        if faltando:
+            st.error(
+                f"A planilha '{nome_planilha}' está sem a(s) coluna(s) "
+                f"esperada(s): {', '.join(faltando)}. Verifique se o "
+                f"cabeçalho da planilha não foi renomeado ou movido."
+            )
+            st.stop()
 
     return df_avaliacao, df_fotos, df_lesoes
+
 
 df_avaliacao, df_fotos, df_lesoes = load_data()
 
 # -----------------------
 # FUNÇÕES
 # -----------------------
+
+
 def safe(v):
     try:
         if isinstance(v, str):
             v = v.replace(",", ".")
         return float(v)
-    except:
+    except Exception:
         return 0
+
 
 def format_percent(v):
     v = safe(v)
     if v <= 1:
         v = v * 100
     return f"{v:.1f}%"
+
 
 def gauge(valor, titulo, min_val=0, max_val=100):
 
@@ -97,12 +157,35 @@ def gauge(valor, titulo, min_val=0, max_val=100):
     fig.update_layout(height=220, margin=dict(l=10, r=10, t=50, b=20))
     return fig
 
+
+def render_gauges(variaveis, n_cols):
+    """Desenha uma grade de gauges, n_cols por linha.
+
+    Cada item de `variaveis` é (coluna_dados, rótulo) ou
+    (coluna_dados, rótulo, min, max).
+    """
+    for i in range(0, len(variaveis), n_cols):
+        cols = st.columns(n_cols)
+        linha = variaveis[i:i + n_cols]
+
+        for col, item in zip(cols, linha):
+            if len(item) == 4:
+                var, nome, min_v, max_v = item
+            else:
+                var, nome = item
+                min_v, max_v = 0, 100
+
+            with col:
+                st.plotly_chart(gauge(dados.get(var), nome, min_v, max_v), use_container_width=True)
+
+
 def mostrar_imagem(atleta):
     foto = df_fotos[df_fotos["Nome"] == atleta]
-    if not foto.empty:
+    if not foto.empty and "imagem" in foto.columns:
         img = foto["imagem"].values[0]
         if isinstance(img, str) and img.startswith("http"):
             st.image(img, width=120)
+
 
 # -----------------------
 # FILTROS
@@ -128,12 +211,13 @@ av = st.sidebar.selectbox(
     sorted(df_ano["Av"].dropna().unique())
 )
 
-dados = df_ano[df_ano["Av"] == av]
+dados_filtrados = df_ano[df_ano["Av"] == av]
 
-if dados.empty:
+if dados_filtrados.empty:
+    st.warning("Não há dados para essa combinação de Atleta / Ano / Avaliação.")
     st.stop()
 
-dados = dados.iloc[0]
+dados = dados_filtrados.iloc[0]
 
 # -----------------------
 # HEADER
@@ -147,12 +231,70 @@ with col2:
     st.title(atleta)
     st.caption(f"Ano: {ano} | Avaliação: {av}")
 
+st.markdown("---")
+
+# -----------------------
+# EVOLUÇÃO DO ATLETA
+# -----------------------
+st.subheader("Evolução do atleta")
+
+variaveis_evolucao = {
+    "Z-score Flexão Quadril": "z_flex_q",
+    "Z-score IQT": "Z_iqt",
+    "Z-score Rotação Externa": "Z_rot_ex",
+    "Z-score Rotação Interna": "Z_rot_in",
+    "Z-score Iliopsoas": "Z_ilp",
+    "Z-score Reto Femoral": "Z_reto_femo",
+    "Z-score Dorsiflexão": "Z_dorsi",
+    "Z-score Adutores": "Z_adu",
+    "SHT Direita": "SHT_direita",
+    "SHT Esquerda": "SHT_esquerda",
+    "% SHT": "%_SHT",
+}
+
+variaveis_disponiveis = [
+    label for label, col in variaveis_evolucao.items() if col in df_atleta.columns
+]
+
+selecionadas = st.multiselect(
+    "Selecione as variáveis para acompanhar ao longo do tempo",
+    options=variaveis_disponiveis,
+    default=variaveis_disponiveis[:2],
+)
+
+if selecionadas and len(df_atleta) > 1:
+    historico = df_atleta.copy()
+    historico["Avaliação"] = historico["Ano"].astype(str) + " - " + historico["Av"].astype(str)
+    historico = historico.sort_values(by=["Ano", "Av"])
+
+    fig_evolucao = go.Figure()
+    for label in selecionadas:
+        coluna = variaveis_evolucao[label]
+        fig_evolucao.add_trace(go.Scatter(
+            x=historico["Avaliação"],
+            y=historico[coluna].apply(safe),
+            mode="lines+markers",
+            name=label,
+        ))
+
+    fig_evolucao.update_layout(
+        height=380,
+        xaxis_title="Avaliação",
+        yaxis_title="Valor",
+        legend=dict(orientation="h", yanchor="bottom", y=1.02),
+    )
+    st.plotly_chart(fig_evolucao, use_container_width=True)
+elif len(df_atleta) <= 1:
+    st.info("Esse atleta tem apenas uma avaliação registrada até o momento — a evolução aparecerá quando houver mais de uma.")
+else:
+    st.info("Selecione ao menos uma variável para visualizar a evolução.")
+
+st.markdown("---")
+
 # -----------------------
 # MOBILIDADE
 # -----------------------
 st.subheader("Mobilidade")
-
-cols = st.columns(4)
 
 variaveis_mob = [
     ("Rot_externa_direita", "Rot Ext D"),
@@ -161,9 +303,7 @@ variaveis_mob = [
     ("Rot_interna_esquerda", "Rot Int E"),
 ]
 
-for col, (var, nome) in zip(cols, variaveis_mob):
-    with col:
-        st.plotly_chart(gauge(dados.get(var), nome), use_container_width=True)
+render_gauges(variaveis_mob, n_cols=4)
 
 st.markdown("---")
 
@@ -190,14 +330,7 @@ variaveis_flex = [
     ("Iliopsoas_esquerda", "Ilio E", -20, 20),
 ]
 
-for i in range(0, len(variaveis_flex), 3):
-    cols = st.columns(3)
-
-    for col, (var, nome, min_v, max_v) in zip(cols, variaveis_flex[i:i+3]):
-        with col:
-            st.plotly_chart(gauge(dados.get(var), nome, min_v, max_v), use_container_width=True)
-
-    st.markdown("")
+render_gauges(variaveis_flex, n_cols=3)
 
 st.markdown("---")
 
@@ -220,8 +353,8 @@ fig.add_trace(go.Scatterpolar(
         safe(dados.get("Z_adu"))
     ],
     theta=[
-        "Flex Q","IQT","Rot Ext","Rot Int",
-        "Ilio","Reto Fem","Dorsi","Adutor"
+        "Flex Q", "IQT", "Rot Ext", "Rot Int",
+        "Ilio", "Reto Fem", "Dorsi", "Adutor"
     ],
     fill='toself',
     line=dict(color="red")
@@ -263,4 +396,7 @@ lesoes = lesoes.drop(columns=[c for c in colunas_remover if c in lesoes.columns]
 # remover primeira coluna se for índice/lixo
 lesoes = lesoes.iloc[:, 1:] if lesoes.shape[1] > 1 else lesoes
 
-st.dataframe(lesoes)
+if lesoes.empty:
+    st.info("Nenhuma lesão registrada para esse atleta.")
+else:
+    st.dataframe(lesoes, use_container_width=True)
