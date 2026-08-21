@@ -1,5 +1,6 @@
 import io
 import os
+import unicodedata
 from datetime import datetime
 
 import streamlit as st
@@ -26,6 +27,7 @@ NOME_APP = "Sport Club Internacional: Avaliações"
 # cabeçalho e no PDF. Sem o arquivo, o app funciona normalmente, só sem a
 # imagem do escudo.
 LOGO_PATH = "assets/escudo.png"
+
 
 
 def get_credentials():
@@ -79,20 +81,25 @@ st.markdown(
         div[data-testid="stVerticalBlockBorderWrapper"] {{
             padding: 0.4rem 0.2rem;
         }}
-        .banner-atleta {{
+
+        /* Banner vermelho do cabeçalho: o nome do atleta e os filtros de
+           Ano/Avaliação ficam dentro dele, como seletores de verdade —
+           não é mais texto estático nem uma barra lateral retrátil. */
+        .st-key-banner-atleta {{
             background-color: {COR_PRIMARIA};
-            color: white;
-            padding: 1.2rem 1.6rem;
+            padding: 1rem 1.4rem 1.2rem 1.4rem;
             border-radius: 14px;
         }}
-        .banner-atleta h1 {{
-            margin: 0;
-            color: white;
-            font-size: 1.8rem;
+        .st-key-banner-atleta [data-testid="stWidgetLabel"] p {{
+            color: rgba(255,255,255,0.85);
+            font-size: 0.78rem;
         }}
-        .banner-atleta p {{
-            margin: 0.2rem 0 0 0;
-            color: rgba(255,255,255,0.88);
+        .st-key-banner-atleta [data-testid="stCaptionContainer"] {{
+            color: rgba(255,255,255,0.85);
+        }}
+        .st-key-select-atleta div[data-baseweb="select"] {{
+            font-size: 1.15rem;
+            font-weight: 700;
         }}
     </style>
     """,
@@ -169,6 +176,62 @@ def format_percent(v):
     if v <= 1:
         v = v * 100
     return f"{v:.1f}%"
+
+
+MESES_PT = {
+    "janeiro": 1, "fevereiro": 2, "marco": 3, "abril": 4, "maio": 5, "junho": 6,
+    "julho": 7, "agosto": 8, "setembro": 9, "outubro": 10, "novembro": 11, "dezembro": 12,
+}
+
+
+def _remover_acentos(texto):
+    texto = unicodedata.normalize("NFKD", texto)
+    return "".join(c for c in texto if not unicodedata.combining(c))
+
+
+def ano_para_ordem(valor):
+    """Converte um valor da coluna 'Ano' em uma chave numérica ordenável
+    cronologicamente. A planilha usa rótulos como 'junho-25', 'janeiro-26'
+    (mês + ano), então ordenar como texto puro dá errado: 'dezembro-26'
+    viria antes de 'junho-25' em ordem alfabética. Aqui convertemos para
+    (ano completo * 12 + número do mês), o que ordena certo mesmo quando
+    o ano "reinicia" a contagem de avaliação (Av1, Av2, Av3...) a cada
+    ano civil."""
+    if valor is None or (isinstance(valor, float) and pd.isna(valor)):
+        return 0
+
+    texto = _remover_acentos(str(valor).strip().lower())
+
+    for nome_mes, numero_mes in MESES_PT.items():
+        if texto.startswith(nome_mes):
+            digitos = "".join(c for c in texto if c.isdigit())
+            if digitos:
+                ano_2d = int(digitos[-2:])
+                ano_completo = 2000 + ano_2d if ano_2d < 100 else ano_2d
+                return ano_completo * 12 + numero_mes
+
+    # a coluna não segue o padrão "mês-ano" (ex: já é um ano puro, tipo
+    # 2025) — tenta converter direto para número; se não der, ordena como
+    # texto mesmo, pra não quebrar o app.
+    try:
+        return float(texto.replace(",", "."))
+    except ValueError:
+        return texto
+
+
+def av_para_ordem(valor):
+    """Extrai o número da avaliação (ex: 'Av 3' -> 3) para ordenar
+    corretamente mesmo com formatação em texto."""
+    if valor is None or (isinstance(valor, float) and pd.isna(valor)):
+        return 0
+
+    texto = str(valor)
+    digitos = "".join(c for c in texto if c.isdigit())
+
+    if digitos:
+        return int(digitos)
+
+    return texto
 
 
 def variacao_percentual(valor_atual, valor_anterior):
@@ -266,9 +329,21 @@ def render_gauges(figuras, n_cols):
 def obter_avaliacao_anterior(df_atleta, ano, av):
     """Retorna a linha da avaliação imediatamente anterior à selecionada,
     para o mesmo atleta, ou None se essa for a primeira avaliação
-    registrada."""
-    historico = df_atleta.sort_values(by=["Ano", "Av"]).reset_index(drop=True)
-    posicao = historico.index[(historico["Ano"] == ano) & (historico["Av"] == av)]
+    registrada.
+
+    A ordenação usa ano_para_ordem/av_para_ordem (não os valores brutos de
+    'Ano'/'Av') porque a coluna 'Ano' guarda rótulos tipo 'junho-25',
+    'janeiro-26' — ordenar isso como texto dá resultado errado."""
+    historico = df_atleta.copy()
+    historico["_ordem_ano"] = historico["Ano"].apply(ano_para_ordem)
+    historico["_ordem_av"] = historico["Av"].apply(av_para_ordem)
+    historico = historico.sort_values(by=["_ordem_ano", "_ordem_av"]).reset_index(drop=True)
+
+    ordem_ano_sel = ano_para_ordem(ano)
+    ordem_av_sel = av_para_ordem(av)
+    posicao = historico.index[
+        (historico["_ordem_ano"] == ordem_ano_sel) & (historico["_ordem_av"] == ordem_av_sel)
+    ]
 
     if len(posicao) == 0 or posicao[0] == 0:
         return None
@@ -415,42 +490,72 @@ def gerar_pdf(atleta, ano, av, dados, dados_anteriores, figuras_mob, figuras_fle
 
 
 # -----------------------
-# FILTROS
+# CABEÇALHO DO APP (logo + nome — fixo no topo, não é barra lateral)
 # -----------------------
-if os.path.exists(LOGO_PATH):
-    st.sidebar.image(LOGO_PATH, width=70)
+col_logo, col_nome_app = st.columns([1, 8])
 
-st.sidebar.title(NOME_APP)
-st.sidebar.markdown("---")
-st.sidebar.subheader("Filtros")
+with col_logo:
+    if os.path.exists(LOGO_PATH):
+        st.image(LOGO_PATH, width=56)
 
-atleta = st.sidebar.selectbox(
-    "Atleta",
-    df_avaliacao["Nome"].dropna().unique()
-)
+with col_nome_app:
+    st.markdown(f"#### {NOME_APP}")
 
-df_atleta = df_avaliacao[df_avaliacao["Nome"] == atleta]
+# -----------------------
+# BANNER / FILTROS
+# -----------------------
+# O nome do atleta, o ano e a avaliação são escolhidos direto aqui, dentro
+# do próprio banner — sem barra lateral retrátil.
+with st.container(key="banner-atleta"):
 
-ano = st.sidebar.selectbox(
-    "Ano",
-    sorted(df_atleta["Ano"].dropna().unique())
-)
+    col_foto, col_selects = st.columns([1, 5])
 
-df_ano = df_atleta[df_atleta["Ano"] == ano]
+    with col_selects:
+        col_atleta, col_ano, col_av = st.columns([3, 1, 1])
 
-av = st.sidebar.selectbox(
-    "Avaliação",
-    sorted(df_ano["Av"].dropna().unique())
-)
+        with col_atleta:
+            with st.container(key="select-atleta"):
+                atleta = st.selectbox(
+                    "Atleta",
+                    df_avaliacao["Nome"].dropna().unique(),
+                )
 
-dados_filtrados = df_ano[df_ano["Av"] == av]
+        df_atleta = df_avaliacao[df_avaliacao["Nome"] == atleta]
 
-if dados_filtrados.empty:
-    st.warning("Não há dados para essa combinação de Atleta / Ano / Avaliação.")
-    st.stop()
+        with col_ano:
+            ano = st.selectbox(
+                "Ano",
+                sorted(df_atleta["Ano"].dropna().unique(), key=ano_para_ordem),
+            )
 
-dados = dados_filtrados.iloc[0]
-dados_anteriores = obter_avaliacao_anterior(df_atleta, ano, av)
+        df_ano = df_atleta[df_atleta["Ano"] == ano]
+
+        with col_av:
+            av = st.selectbox(
+                "Avaliação",
+                sorted(df_ano["Av"].dropna().unique(), key=av_para_ordem),
+            )
+
+    with col_foto:
+        mostrar_imagem(atleta)
+
+    dados_filtrados = df_ano[df_ano["Av"] == av]
+
+    if dados_filtrados.empty:
+        st.warning("Não há dados para essa combinação de Atleta / Ano / Avaliação.")
+        st.stop()
+
+    dados = dados_filtrados.iloc[0]
+    dados_anteriores = obter_avaliacao_anterior(df_atleta, ano, av)
+
+    if dados_anteriores is not None:
+        comparativo = f"Comparando com Ano {dados_anteriores['Ano']} · Avaliação {dados_anteriores['Av']}"
+    else:
+        comparativo = "Primeira avaliação registrada — sem histórico para comparar"
+
+    st.caption(comparativo)
+
+st.write("")
 
 # -----------------------
 # VARIÁVEIS
@@ -495,33 +600,6 @@ colunas_remover = [
 
 lesoes = lesoes.drop(columns=[c for c in colunas_remover if c in lesoes.columns], errors="ignore")
 lesoes = lesoes.iloc[:, 1:] if lesoes.shape[1] > 1 else lesoes
-
-# -----------------------
-# HEADER
-# -----------------------
-col1, col2 = st.columns([1, 5])
-
-with col1:
-    mostrar_imagem(atleta)
-
-with col2:
-    if dados_anteriores is not None:
-        comparativo = f"Comparando com Ano {dados_anteriores['Ano']} · Avaliação {dados_anteriores['Av']}"
-    else:
-        comparativo = "Primeira avaliação registrada — sem histórico para comparar"
-
-    st.markdown(
-        f"""
-        <div class="banner-atleta">
-            <h1>{atleta}</h1>
-            <p>Ano {ano} · Avaliação {av}</p>
-            <p style="font-size:0.85rem;">{comparativo}</p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-st.write("")
 
 # -----------------------
 # Z-SCORE (figura criada aqui para poder ser reaproveitada no PDF)
