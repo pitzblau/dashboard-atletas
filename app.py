@@ -4,6 +4,17 @@ import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
 
+# -----------------------------------------------------------------------
+# PALETA (sem azul — cores do clube: vermelho, preto, branco, cinza neutro)
+# -----------------------------------------------------------------------
+COR_PRIMARIA = "#C8102E"       # vermelho — barra do gauge, banner, destaques
+COR_TEXTO = "#0B0B0B"          # texto principal
+COR_TEXTO_SECUNDARIO = "#52514E"
+COR_MUTED = "#898781"          # texto auxiliar (ex: variação vs. avaliação anterior)
+COR_GRADE = "#E1E0D9"          # linhas de grade
+COR_EIXO = "#C3C2B7"           # eixo / contorno
+COR_SUPERFICIE = "#FCFCFB"     # fundo dos gráficos
+
 
 def get_credentials():
     user = os.environ.get("DASHBOARD_USER")
@@ -47,6 +58,34 @@ check_login()
 
 
 st.set_page_config(layout="wide", page_title="Dashboard Atletas", page_icon="🦵")
+
+# CSS leve só para espaçamento dos cartões (não depende de estrutura interna
+# do Streamlit, então não quebra em atualizações de versão).
+st.markdown(
+    f"""
+    <style>
+        div[data-testid="stVerticalBlockBorderWrapper"] {{
+            padding: 0.4rem 0.2rem;
+        }}
+        .banner-atleta {{
+            background-color: {COR_PRIMARIA};
+            color: white;
+            padding: 1.2rem 1.6rem;
+            border-radius: 14px;
+        }}
+        .banner-atleta h1 {{
+            margin: 0;
+            color: white;
+            font-size: 1.8rem;
+        }}
+        .banner-atleta p {{
+            margin: 0.2rem 0 0 0;
+            color: rgba(255,255,255,0.88);
+        }}
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 # -----------------------
 # LOAD DATA
@@ -120,30 +159,65 @@ def format_percent(v):
     return f"{v:.1f}%"
 
 
-def gauge(valor, titulo, min_val=0, max_val=100):
+def variacao_percentual(valor_atual, valor_anterior):
+    """Retorna a variação percentual formatada em relação à avaliação
+    anterior, ou None se não houver base de comparação."""
+    if valor_anterior is None:
+        return None
+
+    anterior = safe(valor_anterior)
+    if anterior == 0:
+        return None
+
+    atual = safe(valor_atual)
+    variacao = (atual - anterior) / abs(anterior) * 100
+    return variacao
+
+
+def gauge(valor, titulo, min_val=0, max_val=100, valor_anterior=None):
 
     val = safe(valor)
 
-    fig = go.Figure(go.Indicator(
+    indicator_kwargs = dict(
         mode="gauge+number",
         value=val,
-        number={'font': {'size': 30}},
-        title={'text': f"<b>{titulo}</b>", 'font': {'size': 18}},
+        number={'font': {'size': 28, 'color': COR_TEXTO}},
+        title={'text': f"<b>{titulo}</b>", 'font': {'size': 15, 'color': COR_TEXTO_SECUNDARIO}},
         gauge={
-            'axis': {'range': [min_val, max_val]},
-            'bar': {'color': "red"},
-            'bgcolor': "white",
-            'borderwidth': 2,
-            'bordercolor': "black"
+            'axis': {'range': [min_val, max_val], 'tickcolor': COR_EIXO, 'tickfont': {'color': COR_MUTED, 'size': 10}},
+            'bar': {'color': COR_PRIMARIA, 'thickness': 0.75},
+            'bgcolor': COR_SUPERFICIE,
+            'borderwidth': 1,
+            'bordercolor': COR_EIXO,
         }
-    ))
+    )
 
-    fig.update_layout(height=220, margin=dict(l=10, r=10, t=50, b=20))
+    variacao = variacao_percentual(val, valor_anterior)
+    if variacao is not None:
+        indicator_kwargs['mode'] = "gauge+number+delta"
+        indicator_kwargs['delta'] = {
+            'reference': safe(valor_anterior),
+            'relative': True,
+            'valueformat': '.1%',
+            'increasing': {'color': COR_MUTED},
+            'decreasing': {'color': COR_MUTED},
+            'font': {'size': 13},
+        }
+
+    fig = go.Figure(go.Indicator(**indicator_kwargs))
+    fig.update_layout(
+        height=230,
+        margin=dict(l=10, r=10, t=50, b=10),
+        paper_bgcolor="rgba(0,0,0,0)",
+        font=dict(color=COR_TEXTO),
+    )
     return fig
 
 
 def render_gauges(variaveis, n_cols):
-    """Desenha uma grade de gauges, n_cols por linha.
+    """Desenha uma grade de gauges, n_cols por linha, incluindo a variação
+    percentual (número menor e mais claro) em relação à avaliação anterior
+    do mesmo atleta, quando existir.
 
     Cada item de `variaveis` é (coluna_dados, rótulo) ou
     (coluna_dados, rótulo, min, max).
@@ -159,8 +233,26 @@ def render_gauges(variaveis, n_cols):
                 var, nome = item
                 min_v, max_v = 0, 100
 
+            valor_anterior = dados_anteriores.get(var) if dados_anteriores is not None else None
+
             with col:
-                st.plotly_chart(gauge(dados.get(var), nome, min_v, max_v), use_container_width=True)
+                st.plotly_chart(
+                    gauge(dados.get(var), nome, min_v, max_v, valor_anterior),
+                    use_container_width=True,
+                )
+
+
+def obter_avaliacao_anterior(df_atleta, ano, av):
+    """Retorna a linha da avaliação imediatamente anterior à selecionada,
+    para o mesmo atleta, ou None se essa for a primeira avaliação
+    registrada."""
+    historico = df_atleta.sort_values(by=["Ano", "Av"]).reset_index(drop=True)
+    posicao = historico.index[(historico["Ano"] == ano) & (historico["Av"] == av)]
+
+    if len(posicao) == 0 or posicao[0] == 0:
+        return None
+
+    return historico.iloc[posicao[0] - 1]
 
 
 def mostrar_imagem(atleta):
@@ -174,7 +266,9 @@ def mostrar_imagem(atleta):
 # -----------------------
 # FILTROS
 # -----------------------
-st.sidebar.title("Filtros")
+st.sidebar.title("🔴 Dashboard Atletas")
+st.sidebar.markdown("---")
+st.sidebar.subheader("Filtros")
 
 atleta = st.sidebar.selectbox(
     "Atleta",
@@ -202,6 +296,7 @@ if dados_filtrados.empty:
     st.stop()
 
 dados = dados_filtrados.iloc[0]
+dados_anteriores = obter_avaliacao_anterior(df_atleta, ano, av)
 
 # -----------------------
 # HEADER
@@ -212,175 +307,161 @@ with col1:
     mostrar_imagem(atleta)
 
 with col2:
-    st.title(atleta)
-    st.caption(f"Ano: {ano} | Avaliação: {av}")
+    if dados_anteriores is not None:
+        comparativo = f"Comparando com Ano {dados_anteriores['Ano']} · Avaliação {dados_anteriores['Av']}"
+    else:
+        comparativo = "Primeira avaliação registrada — sem histórico para comparar"
 
-st.markdown("---")
-
-# -----------------------
-# EVOLUÇÃO DO ATLETA
-# -----------------------
-st.subheader("Evolução do atleta")
-
-variaveis_evolucao = {
-    "Z-score Flexão Quadril": "z_flex_q",
-    "Z-score IQT": "Z_iqt",
-    "Z-score Rotação Externa": "Z_rot_ex",
-    "Z-score Rotação Interna": "Z_rot_in",
-    "Z-score Iliopsoas": "Z_ilp",
-    "Z-score Reto Femoral": "Z_reto_femo",
-    "Z-score Dorsiflexão": "Z_dorsi",
-    "Z-score Adutores": "Z_adu",
-    "SHT Direita": "SHT_direita",
-    "SHT Esquerda": "SHT_esquerda",
-    "% SHT": "%_SHT",
-}
-
-variaveis_disponiveis = [
-    label for label, col in variaveis_evolucao.items() if col in df_atleta.columns
-]
-
-selecionadas = st.multiselect(
-    "Selecione as variáveis para acompanhar ao longo do tempo",
-    options=variaveis_disponiveis,
-    default=variaveis_disponiveis[:2],
-)
-
-if selecionadas and len(df_atleta) > 1:
-    historico = df_atleta.copy()
-    historico["Avaliação"] = historico["Ano"].astype(str) + " - " + historico["Av"].astype(str)
-    historico = historico.sort_values(by=["Ano", "Av"])
-
-    fig_evolucao = go.Figure()
-    for label in selecionadas:
-        coluna = variaveis_evolucao[label]
-        fig_evolucao.add_trace(go.Scatter(
-            x=historico["Avaliação"],
-            y=historico[coluna].apply(safe),
-            mode="lines+markers",
-            name=label,
-        ))
-
-    fig_evolucao.update_layout(
-        height=380,
-        xaxis_title="Avaliação",
-        yaxis_title="Valor",
-        legend=dict(orientation="h", yanchor="bottom", y=1.02),
+    st.markdown(
+        f"""
+        <div class="banner-atleta">
+            <h1>{atleta}</h1>
+            <p>Ano {ano} · Avaliação {av}</p>
+            <p style="font-size:0.85rem;">{comparativo}</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
     )
-    st.plotly_chart(fig_evolucao, use_container_width=True)
-elif len(df_atleta) <= 1:
-    st.info("Esse atleta tem apenas uma avaliação registrada até o momento — a evolução aparecerá quando houver mais de uma.")
-else:
-    st.info("Selecione ao menos uma variável para visualizar a evolução.")
 
-st.markdown("---")
+st.write("")
+
+# -----------------------
+# ABAS
+# -----------------------
+aba_mobilidade, aba_flexibilidade, aba_zscore, aba_lesoes = st.tabs(
+    ["Mobilidade", "Flexibilidade", "Z-score & SHT", "Lesões"]
+)
 
 # -----------------------
 # MOBILIDADE
 # -----------------------
-st.subheader("Mobilidade")
+with aba_mobilidade:
+    with st.container(border=True):
+        st.caption("Os números menores e mais claros indicam a variação percentual em relação à avaliação anterior.")
 
-variaveis_mob = [
-    ("Rot_externa_direita", "Rot Ext D"),
-    ("Rot_externa_esquerda", "Rot Ext E"),
-    ("Rot_interna_direita", "Rot Int D"),
-    ("Rot_interna_esquerda", "Rot Int E"),
-]
+        variaveis_mob = [
+            ("Rot_externa_direita", "Rot Ext D"),
+            ("Rot_externa_esquerda", "Rot Ext E"),
+            ("Rot_interna_direita", "Rot Int D"),
+            ("Rot_interna_esquerda", "Rot Int E"),
+        ]
 
-render_gauges(variaveis_mob, n_cols=4)
-
-st.markdown("---")
+        render_gauges(variaveis_mob, n_cols=4)
 
 # -----------------------
 # FLEXIBILIDADE
 # -----------------------
-st.subheader("Flexibilidade")
+with aba_flexibilidade:
+    with st.container(border=True):
+        st.caption("Os números menores e mais claros indicam a variação percentual em relação à avaliação anterior.")
 
-variaveis_flex = [
-    ("Flexão_quadril_direita", "Flex Q D", 0, 160),
-    ("Flexão_quadril_esquerda", "Flex Q E", 0, 160),
-    ("Dorsiflexão_direita", "Dorsi D", 10, 50),
+        variaveis_flex = [
+            ("Flexão_quadril_direita", "Flex Q D", 0, 160),
+            ("Flexão_quadril_esquerda", "Flex Q E", 0, 160),
+            ("Dorsiflexão_direita", "Dorsi D", 10, 50),
 
-    ("Dorsiflexão_esquerda", "Dorsi E", 10, 50),
-    ("Adutores_direita", "Adutor D", 0, 30),
-    ("Adutores_esquerda", "Adutor E", 0, 30),
+            ("Dorsiflexão_esquerda", "Dorsi E", 10, 50),
+            ("Adutores_direita", "Adutor D", 0, 30),
+            ("Adutores_esquerda", "Adutor E", 0, 30),
 
-    ("Reto_femoral_direita", "Reto Fem D", 50, 120),
-    ("Reto_femoral_esquerda", "Reto Fem E", 50, 120),
-    ("IQT_direita", "IQT D", 90, 180),
+            ("Reto_femoral_direita", "Reto Fem D", 50, 120),
+            ("Reto_femoral_esquerda", "Reto Fem E", 50, 120),
+            ("IQT_direita", "IQT D", 90, 180),
 
-    ("IQT_esquerda", "IQT E", 90, 180),
-    ("Iliopsoas_direita", "Ilio D", -20, 20),
-    ("Iliopsoas_esquerda", "Ilio E", -20, 20),
-]
+            ("IQT_esquerda", "IQT E", 90, 180),
+            ("Iliopsoas_direita", "Ilio D", -20, 20),
+            ("Iliopsoas_esquerda", "Ilio E", -20, 20),
+        ]
 
-render_gauges(variaveis_flex, n_cols=3)
-
-st.markdown("---")
-
-# -----------------------
-# Z-SCORE
-# -----------------------
-st.subheader("Z-score")
-
-fig = go.Figure()
-
-fig.add_trace(go.Scatterpolar(
-    r=[
-        safe(dados.get("z_flex_q")),
-        safe(dados.get("Z_iqt")),
-        safe(dados.get("Z_rot_ex")),
-        safe(dados.get("Z_rot_in")),
-        safe(dados.get("Z_ilp")),
-        safe(dados.get("Z_reto_femo")),
-        safe(dados.get("Z_dorsi")),
-        safe(dados.get("Z_adu"))
-    ],
-    theta=[
-        "Flex Q", "IQT", "Rot Ext", "Rot Int",
-        "Ilio", "Reto Fem", "Dorsi", "Adutor"
-    ],
-    fill='toself',
-    line=dict(color="red")
-))
-
-fig.update_layout(height=400)
-
-st.plotly_chart(fig, use_container_width=True)
+        render_gauges(variaveis_flex, n_cols=3)
 
 # -----------------------
-# SHT
+# Z-SCORE & SHT
 # -----------------------
-st.subheader("SHT")
+with aba_zscore:
+    col_radar, col_sht = st.columns([3, 2])
 
-col1, col2, col3 = st.columns(3)
+    with col_radar:
+        with st.container(border=True):
+            st.subheader("Z-score")
 
-col1.metric("SHT D", safe(dados.get("SHT_direita")))
-col2.metric("SHT E", safe(dados.get("SHT_esquerda")))
-col3.metric("% SHT", format_percent(dados.get("%_SHT")))
+            fig = go.Figure()
 
-st.markdown("---")
+            fig.add_trace(go.Scatterpolar(
+                r=[
+                    safe(dados.get("z_flex_q")),
+                    safe(dados.get("Z_iqt")),
+                    safe(dados.get("Z_rot_ex")),
+                    safe(dados.get("Z_rot_in")),
+                    safe(dados.get("Z_ilp")),
+                    safe(dados.get("Z_reto_femo")),
+                    safe(dados.get("Z_dorsi")),
+                    safe(dados.get("Z_adu"))
+                ],
+                theta=[
+                    "Flex Q", "IQT", "Rot Ext", "Rot Int",
+                    "Ilio", "Reto Fem", "Dorsi", "Adutor"
+                ],
+                fill='toself',
+                line=dict(color=COR_PRIMARIA),
+                fillcolor="rgba(200, 16, 46, 0.25)",
+            ))
+
+            fig.update_layout(
+                height=420,
+                paper_bgcolor="rgba(0,0,0,0)",
+                font=dict(color=COR_TEXTO),
+                polar=dict(
+                    bgcolor=COR_SUPERFICIE,
+                    radialaxis=dict(gridcolor=COR_GRADE, linecolor=COR_GRADE, color=COR_MUTED),
+                    angularaxis=dict(gridcolor=COR_GRADE, linecolor=COR_GRADE, color=COR_TEXTO_SECUNDARIO),
+                ),
+            )
+
+            st.plotly_chart(fig, use_container_width=True)
+
+    with col_sht:
+        with st.container(border=True):
+            st.subheader("SHT")
+
+            sht_d = safe(dados.get("SHT_direita"))
+            sht_e = safe(dados.get("SHT_esquerda"))
+            pct_sht = dados.get("%_SHT")
+
+            delta_sht_d = None
+            delta_sht_e = None
+            if dados_anteriores is not None:
+                var_d = variacao_percentual(sht_d, dados_anteriores.get("SHT_direita"))
+                var_e = variacao_percentual(sht_e, dados_anteriores.get("SHT_esquerda"))
+                delta_sht_d = f"{var_d:+.1f}%" if var_d is not None else None
+                delta_sht_e = f"{var_e:+.1f}%" if var_e is not None else None
+
+            st.metric("SHT D", sht_d, delta=delta_sht_d)
+            st.metric("SHT E", sht_e, delta=delta_sht_e)
+            st.metric("% SHT", format_percent(pct_sht))
 
 # -----------------------
-# LESÕES (FILTRADA)
+# LESÕES
 # -----------------------
-st.subheader("Lesões")
+with aba_lesoes:
+    with st.container(border=True):
+        st.subheader("Lesões")
 
-lesoes = df_lesoes[df_lesoes["Nome"] == atleta]
+        lesoes = df_lesoes[df_lesoes["Nome"] == atleta]
 
-# remover colunas indesejadas
-colunas_remover = [
-    "Idade", "Posição", "Exame_de_imagem",
-    "Data_da_cirurgia", "Tempo_de_lesão",
-    "Prognostico", "Status"
-]
+        # remover colunas indesejadas
+        colunas_remover = [
+            "Idade", "Posição", "Exame_de_imagem",
+            "Data_da_cirurgia", "Tempo_de_lesão",
+            "Prognostico", "Status"
+        ]
 
-lesoes = lesoes.drop(columns=[c for c in colunas_remover if c in lesoes.columns], errors="ignore")
+        lesoes = lesoes.drop(columns=[c for c in colunas_remover if c in lesoes.columns], errors="ignore")
 
-# remover primeira coluna se for índice/lixo
-lesoes = lesoes.iloc[:, 1:] if lesoes.shape[1] > 1 else lesoes
+        # remover primeira coluna se for índice/lixo
+        lesoes = lesoes.iloc[:, 1:] if lesoes.shape[1] > 1 else lesoes
 
-if lesoes.empty:
-    st.info("Nenhuma lesão registrada para esse atleta.")
-else:
-    st.dataframe(lesoes, use_container_width=True)
+        if lesoes.empty:
+            st.info("Nenhuma lesão registrada para esse atleta.")
+        else:
+            st.dataframe(lesoes, use_container_width=True)
