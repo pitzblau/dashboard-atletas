@@ -20,14 +20,13 @@ COR_GRADE = "#E1E0D9"          # linhas de grade
 COR_EIXO = "#C3C2B7"           # eixo / contorno
 COR_SUPERFICIE = "#FCFCFB"     # fundo dos gráficos
 
-NOME_APP = "Sport Club Internacional: Avaliações"
+NOME_APP = "Sport Club Internacional: Avaliação Fisioterapêutica"
 
 # Coloque o escudo do clube (PNG, fundo transparente de preferência) neste
 # caminho dentro do repositório para ele aparecer na barra lateral, no
 # cabeçalho e no PDF. Sem o arquivo, o app funciona normalmente, só sem a
 # imagem do escudo.
 LOGO_PATH = "assets/escudo.png"
-
 
 
 def get_credentials():
@@ -404,8 +403,8 @@ def gerar_pdf(atleta, ano, av, dados, dados_anteriores, figuras_mob, figuras_fle
     pdf.rect(0, 0, 210, 32, style="F")
 
     if os.path.exists(LOGO_PATH):
-        pdf.image(LOGO_PATH, x=10, y=6, h=20)
-        texto_x = 34
+        pdf.image(LOGO_PATH, x=8, y=3, h=26)
+        texto_x = 38
     else:
         texto_x = 10
 
@@ -462,44 +461,85 @@ def gerar_pdf(atleta, ano, av, dados, dados_anteriores, figuras_mob, figuras_fle
     pdf.cell(0, 7, f"% SHT: {format_percent(dados.get('%_SHT'))}", ln=True)
     pdf.ln(4)
 
-    titulo_secao("Lesoes")
-    pdf.set_font("Helvetica", "", 10)
-
-    if lesoes_df.empty:
-        pdf.cell(0, 6, "Nenhuma lesao registrada para esse atleta.", ln=True)
-    else:
-        if pdf.get_y() > 250:
-            pdf.add_page()
-
-        colunas = list(lesoes_df.columns)
-        largura_col = max(25, 186 // max(len(colunas), 1))
-
-        pdf.set_font("Helvetica", "B", 9)
-        for c in colunas:
-            pdf.cell(largura_col, 6, str(c)[:18], border=1)
-        pdf.ln()
-
-        pdf.set_font("Helvetica", "", 9)
-        for _, row in lesoes_df.iterrows():
-            for c in colunas:
-                valor = "" if pd.isna(row[c]) else str(row[c])
-                pdf.cell(largura_col, 6, valor[:18], border=1)
-            pdf.ln()
+    _tabela_lesoes_pdf(pdf, lesoes_df, titulo_secao)
 
     return bytes(pdf.output())
+
+
+def _tabela_lesoes_pdf(pdf, lesoes_df, titulo_secao):
+    """Desenha a tabela de Lesões numa página em paisagem (mais larga),
+    com a largura de cada coluna calculada a partir do próprio conteúdo,
+    para caber tudo numa única linha sem sobrepor texto."""
+
+    if lesoes_df.empty:
+        titulo_secao("Lesoes")
+        pdf.set_font("Helvetica", "", 10)
+        pdf.cell(0, 6, "Nenhuma lesao registrada para esse atleta.", ln=True)
+        return
+
+    margem = 12
+    pdf.add_page(orientation="L")
+    pdf.set_xy(margem, 15)
+
+    titulo_secao("Lesoes")
+    pdf.set_x(margem)
+
+    colunas = list(lesoes_df.columns)
+    rotulos = {c: c.replace("_", " ") for c in colunas}
+
+    fonte_tabela = 8
+    padding = 4
+    pdf.set_font("Helvetica", "B", fonte_tabela)
+
+    largura_disponivel = pdf.w - 2 * margem
+
+    larguras = []
+    for c in colunas:
+        maior = pdf.get_string_width(rotulos[c])
+        for valor in lesoes_df[c]:
+            texto = "" if pd.isna(valor) else str(valor)
+            maior = max(maior, pdf.get_string_width(texto))
+        larguras.append(maior + padding)
+
+    total = sum(larguras)
+    if total > largura_disponivel:
+        fator = largura_disponivel / total
+        larguras = [w * fator for w in larguras]
+        fonte_tabela = max(6, fonte_tabela * fator)
+
+    pdf.set_font("Helvetica", "B", fonte_tabela)
+    pdf.set_fill_color(*COR_PRIMARIA_RGB)
+    pdf.set_text_color(255, 255, 255)
+    for c, w in zip(colunas, larguras):
+        pdf.cell(w, 8, rotulos[c], border=1, align="C", fill=True)
+    pdf.ln()
+
+    pdf.set_text_color(0, 0, 0)
+    pdf.set_font("Helvetica", "", fonte_tabela)
+    for _, row in lesoes_df.iterrows():
+        pdf.set_x(margem)
+        for c, w in zip(colunas, larguras):
+            valor = "" if pd.isna(row[c]) else str(row[c])
+            pdf.cell(w, 7, valor, border=1)
+        pdf.ln()
 
 
 # -----------------------
 # CABEÇALHO DO APP (logo + nome — fixo no topo, não é barra lateral)
 # -----------------------
-col_logo, col_nome_app = st.columns([1, 8])
+col_logo, col_nome_app = st.columns([1, 5])
 
 with col_logo:
     if os.path.exists(LOGO_PATH):
-        st.image(LOGO_PATH, width=56)
+        st.image(LOGO_PATH, width=130)
 
 with col_nome_app:
-    st.markdown(f"#### {NOME_APP}")
+    st.markdown(
+        f"<div style='display:flex; align-items:center; height:130px;'>"
+        f"<h1 style='margin:0; font-size:2.3rem; line-height:1.15;'>{NOME_APP}</h1>"
+        f"</div>",
+        unsafe_allow_html=True,
+    )
 
 # -----------------------
 # BANNER / FILTROS
@@ -595,7 +635,8 @@ lesoes = df_lesoes[df_lesoes["Nome"] == atleta]
 colunas_remover = [
     "Idade", "Posição", "Exame_de_imagem",
     "Data_da_cirurgia", "Tempo_de_lesão",
-    "Prognostico", "Status"
+    "Prognostico", "Status",
+    "Modo_de_inicio", "Modo_de_início",
 ]
 
 lesoes = lesoes.drop(columns=[c for c in colunas_remover if c in lesoes.columns], errors="ignore")
