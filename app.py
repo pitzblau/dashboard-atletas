@@ -25,30 +25,11 @@ COR_EIXO = "#C3C2B7"           # eixo / contorno
 COR_SUPERFICIE = "#FCFCFB"     # fundo dos gráficos
  
 NOME_APP = "Sport Club Internacional: Avaliação Fisioterapêutica"
- 
-# Coloque o escudo do clube (PNG, fundo transparente de preferência) neste
-# caminho dentro do repositório para ele aparecer na barra lateral, no
-# cabeçalho e no PDF. Sem o arquivo, o app funciona normalmente, só sem a
-# imagem do escudo.
 LOGO_PATH = "assets/escudo.png"
  
 # -----------------------
 # LOGIN
 # -----------------------
-# As credenciais NÃO ficam mais escritas no código. Elas são lidas de
-# variáveis de ambiente (DASHBOARD_USER / DASHBOARD_PASSWORD).
-#
-# No Render: Dashboard do serviço -> Environment -> Add Environment Variable
-#   DASHBOARD_USER = fisiointer
-#   DASHBOARD_PASSWORD = <sua senha>
-#
-# Para rodar localmente, defina as mesmas variáveis no terminal antes de
-# iniciar o Streamlit, por exemplo:
-#   export DASHBOARD_USER=fisiointer
-#   export DASHBOARD_PASSWORD=minha_senha
-#   streamlit run app.py
- 
- 
 def get_credentials():
     user = os.environ.get("DASHBOARD_USER")
     password = os.environ.get("DASHBOARD_PASSWORD")
@@ -69,8 +50,7 @@ def check_login():
         if not expected_user or not expected_password:
             st.error(
                 "Login não configurado: defina as variáveis de ambiente "
-                "DASHBOARD_USER e DASHBOARD_PASSWORD (no Render, em "
-                "Environment)."
+                "DASHBOARD_USER e DASHBOARD_PASSWORD."
             )
             st.stop()
  
@@ -128,13 +108,19 @@ st.markdown(
 # -----------------------
 # LOAD DATA
 # -----------------------
-SHEET_ID_AVALIACAO = "1zpJVSqzEvqaYpuQas_7ShW6qqx53i70KrCWr_4v9bdQ"
-SHEET_ID_FOTOS = "1l5SONJ2sQuY9mwTAAWPtZ6JO3CnGNY-SAQ1CLrpw2Xs"
-SHEET_ID_LESOES = "1iNLQIejI0KZMqJyCKIvVSboED-sV1chaaRYyAF1mK08"
+SHEET_ID_AVALIACAO = os.environ.get("SHEET_ID_AVALIACAO")
+SHEET_ID_FOTOS = os.environ.get("SHEET_ID_FOTOS")
+SHEET_ID_LESOES = os.environ.get("SHEET_ID_LESOES")
  
  
 @st.cache_data(ttl=300)
 def load_data():
+    if not SHEET_ID_AVALIACAO or not SHEET_ID_FOTOS or not SHEET_ID_LESOES:
+        st.error(
+            "As planilhas não estão configuradas. Defina as variáveis de "
+            "ambiente SHEET_ID_AVALIACAO, SHEET_ID_FOTOS e SHEET_ID_LESOES."
+        )
+        st.stop()
  
     def load(sheet_id, nome_planilha):
         url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/gviz/tq?tqx=out:csv"
@@ -735,9 +721,7 @@ fig_radar.update_layout(
     ),
 )
  
-# O PDF só é gerado quando o usuário pede — gerar automaticamente a cada
-# troca de filtro deixava a navegação lenta (cada geração exporta ~20
-# imagens via kaleido, o que também pesa na memória do servidor).
+# PDF só é gerado sob demanda (evita reexportar ~20 imagens a cada troca de filtro)
 chave_relatorio_atual = f"{atleta}|{ano}|{av}"
  
 if "pdf_bytes" not in st.session_state:
