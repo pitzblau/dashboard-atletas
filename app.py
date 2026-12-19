@@ -535,7 +535,7 @@ CORPO_Y_RANGE = (0, 10)
 # (que continua ocupando só CORPO_X_RANGE/CORPO_Y_RANGE) — essa margem
 # extra é o espaço reservado pras caixas de texto das lesões não saírem
 # cortadas da tela.
-EIXO_X_RANGE = (CORPO_X_RANGE[0] - 3.8, CORPO_X_RANGE[1] + 3.8)
+EIXO_X_RANGE = (CORPO_X_RANGE[0] - 3.0, CORPO_X_RANGE[1] + 3.0)
 EIXO_Y_RANGE = (CORPO_Y_RANGE[0] - 0.3, CORPO_Y_RANGE[1] + 0.5)
 
 
@@ -643,12 +643,14 @@ def _texto_caixa_lesao(lesao, coluna_regiao, coluna_lateralidade):
     titulo_quebrado = "<br>".join(textwrap.wrap(titulo_plano, width=26)) or titulo_plano
     linha_titulo = f"<b>{titulo_quebrado}</b>"
 
-    linha_info = " · ".join(
-        p for p in (
-            f"Data: {data}" if data else "",
-            f"Afastamento: {afastamento} dias" if afastamento else "",
-        ) if p
-    )
+    # Data e afastamento ficam em linhas separadas (em vez de uma só,
+    # unidas por " · ") — uma linha comprida sozinha alargaria a caixa
+    # toda, mesmo com o título quebrado em linhas curtas.
+    partes_info = [p for p in (
+        f"Data: {data}" if data else "",
+        f"Afastamento: {afastamento} dias" if afastamento else "",
+    ) if p]
+    linha_info = "<br>".join(partes_info)
 
     return linha_titulo + (f"<br><span style='font-size:11px'>{linha_info}</span>" if linha_info else "")
 
@@ -709,20 +711,30 @@ def montar_figura_corpo(lesoes_df, view):
         altura_estimada = 0.60 * n_linhas + 0.55
         itens.append(dict(x_ponta=x_ponta, y_ponta=y_ponta, texto=texto_caixa, altura=altura_estimada))
 
-    x_coluna = CORPO_X_RANGE[1] + 0.7  # logo após a borda direita do corpo
+    # As caixas ficam empilhadas em duas colunas fixas, uma de cada lado
+    # do corpo, de cima pra baixo — tudo em coordenada de DADO (testamos
+    # usar coordenada "domain"/fração da figura pra blindar contra telas
+    # estreitas, mas essa combinação específica do Plotly não respeita a
+    # posição pedida e empilha tudo no mesmo lugar; por isso a margem
+    # EIXO_X_RANGE existe — ela reserva espaço de sobra nas laterais só
+    # pra essas caixas, fora da área ocupada pela imagem do corpo).
+    x_coluna = CORPO_X_RANGE[1] + 0.5
     y_topo = CORPO_Y_RANGE[1] - 0.2
-    gap = 0.5
+    gap = 0.35
+    altura_linha = 0.42
 
     coluna_esquerda = sorted([i for i in itens if i["x_ponta"] <= 0], key=lambda i: -i["y_ponta"])
     coluna_direita = sorted([i for i in itens if i["x_ponta"] > 0], key=lambda i: -i["y_ponta"])
 
-    def _empilhar(coluna, x_origem_coluna, xanchor):
+    def _empilhar(coluna, x_origem, xanchor):
         y_cursor = y_topo
         for item in coluna:
-            item["x_origem"] = x_origem_coluna
-            item["y_origem"] = y_cursor - item["altura"] / 2
+            n_linhas_total = item["texto"].count("<br>") + 1
+            altura = altura_linha * n_linhas_total + 0.25
+            item["x_origem"] = x_origem
+            item["y_origem"] = max(y_cursor - altura / 2, CORPO_Y_RANGE[0] + 0.2)
             item["xanchor"] = xanchor
-            y_cursor -= item["altura"] + gap
+            y_cursor -= altura + gap
 
     _empilhar(coluna_esquerda, -x_coluna, "right")
     _empilhar(coluna_direita, x_coluna, "left")
