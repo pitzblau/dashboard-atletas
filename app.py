@@ -531,12 +531,16 @@ REGIOES_CORPO = {
 CORPO_X_RANGE = (-3, 3)
 CORPO_Y_RANGE = (0, 10)
 
-# a área visível do gráfico é mais larga/alta que a imagem do corpo em si
-# (que continua ocupando só CORPO_X_RANGE/CORPO_Y_RANGE) — essa margem
-# extra é o espaço reservado pras caixas de texto das lesões não saírem
-# cortadas da tela.
-EIXO_X_RANGE = (CORPO_X_RANGE[0] - 3.0, CORPO_X_RANGE[1] + 3.0)
-EIXO_Y_RANGE = (CORPO_Y_RANGE[0] - 0.3, CORPO_Y_RANGE[1] + 0.5)
+# a área visível do gráfico é um pouco mais larga/alta que a imagem do
+# corpo em si (que continua ocupando só CORPO_X_RANGE/CORPO_Y_RANGE) —
+# só o suficiente pra servir de "respiro" pros pontos de ancoragem das
+# caixas. O espaço de verdade reservado pro TEXTO das caixas não sair
+# cortado vem da margem fixa em pixels lá no fig.update_layout (ver
+# comentário perto de lá) — não dá pra resolver isso só alargando esse
+# range de dado, porque a largura da caixa é fixa em PIXELS, não em
+# unidades de dado, então ela não escala junto com esse range.
+EIXO_X_RANGE = (CORPO_X_RANGE[0] - 0.6, CORPO_X_RANGE[1] + 0.6)
+EIXO_Y_RANGE = (CORPO_Y_RANGE[0] - 0.4, CORPO_Y_RANGE[1] + 0.5)
 
 
 def _frac_para_dado(x_frac, y_frac):
@@ -665,7 +669,9 @@ def montar_figura_corpo(lesoes_df, view):
     fig = go.Figure()
 
     fig.update_xaxes(range=list(EIXO_X_RANGE), visible=False, fixedrange=True)
-    fig.update_yaxes(range=list(EIXO_Y_RANGE), visible=False, fixedrange=True, scaleanchor="x")
+    # o range do eixo Y é calculado mais abaixo, depois de empilhar as
+    # caixas de lesão — ele precisa se adaptar ao que elas realmente
+    # ocupam, em vez de usar um intervalo fixo (ver comentário lá).
 
     if os.path.exists(caminho_imagem):
         fig.add_layout_image(dict(
@@ -718,9 +724,15 @@ def montar_figura_corpo(lesoes_df, view):
     # posição pedida e empilha tudo no mesmo lugar; por isso a margem
     # EIXO_X_RANGE existe — ela reserva espaço de sobra nas laterais só
     # pra essas caixas, fora da área ocupada pela imagem do corpo).
-    x_coluna = CORPO_X_RANGE[1] + 0.5
-    gap = 0.35
-    altura_linha = 0.42
+    # px_por_unidade é a mesma constante usada lá embaixo pra definir a
+    # altura final da figura — mantê-las iguais é o que garante que estas
+    # alturas (calculadas aqui em unidades de dado, a partir da contagem
+    # de linhas) batam com o tamanho real que o Plotly vai renderizar.
+    px_por_unidade = 45
+    x_coluna = CORPO_X_RANGE[1] + 0.3
+    gap = 26 / px_por_unidade  # ~26px de respiro entre uma caixa e outra
+    altura_linha = 19 / px_por_unidade  # ~19px por linha de texto
+    extra_altura = 24 / px_por_unidade  # padding interno da caixa (borderpad*2 + folga)
 
     coluna_esquerda = sorted([i for i in itens if i["x_ponta"] <= 0], key=lambda i: -i["y_ponta"])
     coluna_direita = sorted([i for i in itens if i["x_ponta"] > 0], key=lambda i: -i["y_ponta"])
@@ -731,22 +743,46 @@ def montar_figura_corpo(lesoes_df, view):
         # cruze com a linha de uma lesão do outro lado do corpo. Só quando
         # isso bateria na caixa anterior (de cima pra baixo, na mesma
         # coluna) é que a caixa é empurrada pra baixo, o mínimo necessário.
+        # IMPORTANTE: não existe mais um "piso" fixo pra essa conta — um
+        # clamp fixo era exatamente o que forçava duas caixas grandes a se
+        # sobreporem quando a coluna tinha lesões demais (ou texto longo)
+        # pra caber no espaço de antes. Agora o range vertical do gráfico
+        # inteiro se ajusta DEPOIS, pra sempre caber tudo que foi calculado
+        # aqui, então a pilha pode crescer livremente pra baixo.
         teto_disponivel = None
         for item in coluna:
             n_linhas_total = item["texto"].count("<br>") + 1
-            altura = altura_linha * n_linhas_total + 0.25
+            altura = altura_linha * n_linhas_total + extra_altura
 
-            y_desejado = min(item["y_ponta"] + 0.9, CORPO_Y_RANGE[1] - 0.2)
+            y_desejado = item["y_ponta"] + 0.9
             if teto_disponivel is not None:
                 y_desejado = min(y_desejado, teto_disponivel - gap - altura / 2)
 
             item["x_origem"] = x_origem
-            item["y_origem"] = max(y_desejado, CORPO_Y_RANGE[0] + 0.2)
+            item["y_origem"] = y_desejado
+            item["altura"] = altura
             item["xanchor"] = xanchor
             teto_disponivel = item["y_origem"] - altura / 2
 
     _empilhar(coluna_esquerda, -x_coluna, "right")
     _empilhar(coluna_direita, x_coluna, "left")
+
+    # O range vertical do eixo não é mais fixo: ele se ajusta ao que as
+    # pilhas de caixas acima realmente precisam, pra nunca cortar nem
+    # forçar sobreposição. A altura final da figura (abaixo) cresce junto,
+    # mantendo pixels-por-unidade-de-dado CONSTANTE — é isso que garante
+    # que a estimativa de altura de caixa (em unidades de dado) sempre
+    # corresponda ao tamanho real renderizado, não importa quantas lesões
+    # tenham entrado nessa pilha.
+    todos_itens = coluna_esquerda + coluna_direita
+    if todos_itens:
+        topo = max([CORPO_Y_RANGE[1]] + [i["y_origem"] + i["altura"] / 2 for i in todos_itens])
+        base = min([CORPO_Y_RANGE[0]] + [i["y_origem"] - i["altura"] / 2 for i in todos_itens])
+    else:
+        topo, base = CORPO_Y_RANGE[1], CORPO_Y_RANGE[0]
+    eixo_y_range = (base - 0.4, topo + 0.5)
+
+    fig.update_yaxes(range=list(eixo_y_range), visible=False, fixedrange=True, scaleanchor="x")
 
     anotacoes = []
     pontas_x, pontas_y = [], []
@@ -773,11 +809,35 @@ def montar_figura_corpo(lesoes_df, view):
             hoverinfo="skip",
         ))
 
+    margem = dict(l=180, r=180, t=60, b=130)
+
+    # A altura da figura (em pixels) acompanha o range vertical calculado
+    # acima, SEMPRE na mesma proporção pixels-por-unidade-de-dado — isso é
+    # o que garante que a estimativa de altura de cada caixa (feita em
+    # unidades de dado, lá em cima) corresponda ao tamanho real renderizado
+    # em pixels, não importa se a pilha de lesões ficou pequena ou grande.
+    # Antes a altura era um valor fixo (620px): com uma pilha de caixas
+    # maior que o espaço vertical fixo previa, a única saída era ou cortar
+    # a caixa na borda, ou empurrá-la pra cima de volta por cima da caixa
+    # anterior — foi exatamente essa a causa das caixas "esbarrando".
+    # (px_por_unidade é definida mais acima, antes de empilhar as caixas.)
+    altura_fig = (eixo_y_range[1] - eixo_y_range[0]) * px_por_unidade + margem["t"] + margem["b"]
+    altura_fig = max(500, min(altura_fig, 1400))
+
     fig.update_layout(
         images=fig.layout.images,
         annotations=anotacoes,
-        height=620,
-        margin=dict(l=0, r=0, t=10, b=0),
+        height=altura_fig,
+        # Margens generosas e FIXAS (em pixels): as caixas de lesão são
+        # ancoradas em coordenadas de dado perto da borda do eixo, mas o
+        # texto delas se estende para fora dali por uma largura em PIXELS
+        # (não em unidades de dado). Com margem zero/pequena, essa parte
+        # da caixa cai fora da área do papel e é cortada pela borda da
+        # imagem — essa foi a causa real das caixas "esbarrando"/linhas
+        # "sumindo" perto das bordas. Reservar essa margem fixa resolve,
+        # porque ela não depende da largura total renderizada (ao
+        # contrário de só alargar o range de dado, que escala com ela).
+        margin=margem,
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         showlegend=False,
@@ -946,89 +1006,52 @@ def gerar_pdf(atleta, ano, av, dados, dados_anteriores, figuras_mob, figuras_fle
     pdf.cell(0, 7, f"% SHT: {format_percent(dados.get('%_SHT'))}", ln=True)
     pdf.ln(4)
 
-    _tabela_lesoes_pdf(pdf, lesoes_df, titulo_secao)
+    _adicionar_corpo_lesoes_pdf(pdf, lesoes_df, titulo_secao)
 
     return bytes(pdf.output())
 
 
-def _tabela_lesoes_pdf(pdf, lesoes_df, titulo_secao):
-    """Desenha a tabela de Lesões numa página em paisagem (mais larga),
-    com a largura de cada coluna calculada a partir do próprio conteúdo,
-    para caber tudo numa única linha sem sobrepor texto."""
-
-    margem = 12
+def _adicionar_corpo_lesoes_pdf(pdf, lesoes_df, titulo_secao):
+    """Desenha, numa página em paisagem, os dois bonecos (vista frontal e
+    posterior) com as setas/caixas apontando pra cada região lesionada —
+    o mesmo mapa de lesões que aparece no site, no lugar da antiga tabela
+    crua."""
 
     if lesoes_df.empty:
         pdf.add_page(orientation="L")
-        pdf.set_xy(margem, 15)
+        pdf.set_xy(12, 15)
         titulo_secao("Lesoes")
         pdf.set_font("Helvetica", "", 10)
         pdf.cell(0, 6, "Nenhuma lesao registrada para esse atleta.", ln=True)
         return
 
     pdf.add_page(orientation="L")
-    pdf.set_xy(margem, 15)
-
+    pdf.set_xy(12, 15)
     titulo_secao("Lesoes")
-    pdf.set_x(margem)
 
-    colunas = list(lesoes_df.columns)
-    rotulos = {c: c.replace("_", " ") for c in colunas}
+    fig_frente = montar_figura_corpo(lesoes_df, "frente")
+    fig_costas = montar_figura_corpo(lesoes_df, "costas")
 
-    fonte_tabela = 8
-    padding = 4
-    pdf.set_font("Helvetica", "B", fonte_tabela)
-
+    largura_png, altura_png = 900, 1000
+    margem = 10
     largura_disponivel = pdf.w - 2 * margem
+    largura_mm = (largura_disponivel - 8) / 2
+    altura_mm = largura_mm * (altura_png / largura_png)
 
-    larguras = []
-    for c in colunas:
-        maior = pdf.get_string_width(rotulos[c])
-        for valor in lesoes_df[c]:
-            texto = "" if pd.isna(valor) else str(valor)
-            maior = max(maior, pdf.get_string_width(texto))
-        larguras.append(maior + padding)
+    y = pdf.get_y() + 2
+    png_frente = fig_frente.to_image(format="png", width=largura_png, height=altura_png, scale=2)
+    png_costas = fig_costas.to_image(format="png", width=largura_png, height=altura_png, scale=2)
 
-    total = sum(larguras)
-    if total > largura_disponivel:
-        fator = largura_disponivel / total
-        larguras = [w * fator for w in larguras]
-        fonte_tabela = max(6, fonte_tabela * fator)
+    pdf.image(io.BytesIO(png_frente), x=margem, y=y, w=largura_mm)
+    pdf.image(io.BytesIO(png_costas), x=margem + largura_mm + 8, y=y, w=largura_mm)
+    pdf.set_y(y + altura_mm + 4)
 
-    altura_linha_cabecalho = 8
-    altura_linha = 7
-    altura_pagina_paisagem = 190  # A4 paisagem (297mm) menos margens
-
-    pdf.set_font("Helvetica", "B", fonte_tabela)
-    pdf.set_fill_color(*COR_PRIMARIA_RGB)
-    pdf.set_text_color(255, 255, 255)
-    for c, w in zip(colunas, larguras):
-        pdf.cell(w, altura_linha_cabecalho, rotulos[c], border=1, align="C", fill=True)
-    pdf.ln()
-
-    pdf.set_text_color(0, 0, 0)
-    pdf.set_font("Helvetica", "", fonte_tabela)
-    for _, row in lesoes_df.iterrows():
-        # quebra de página estratégica: se a próxima linha não couber,
-        # pula para uma nova página (paisagem) e repete o cabeçalho, em
-        # vez de cortar a linha da tabela ao meio.
-        if pdf.get_y() + altura_linha > altura_pagina_paisagem:
-            pdf.add_page(orientation="L")
-            pdf.set_xy(margem, 15)
-            pdf.set_font("Helvetica", "B", fonte_tabela)
-            pdf.set_fill_color(*COR_PRIMARIA_RGB)
-            pdf.set_text_color(255, 255, 255)
-            for c, w in zip(colunas, larguras):
-                pdf.cell(w, altura_linha_cabecalho, rotulos[c], border=1, align="C", fill=True)
-            pdf.ln()
-            pdf.set_text_color(0, 0, 0)
-            pdf.set_font("Helvetica", "", fonte_tabela)
-
-        pdf.set_x(margem)
-        for c, w in zip(colunas, larguras):
-            valor = "" if pd.isna(row[c]) else str(row[c])
-            pdf.cell(w, altura_linha, valor, border=1)
-        pdf.ln()
+    nao_localizadas = contar_lesoes_nao_localizadas(lesoes_df)
+    if nao_localizadas:
+        pdf.set_font("Helvetica", "I", 9)
+        pdf.set_text_color(82, 81, 78)  # cinza secundário (COR_TEXTO_SECUNDARIO)
+        pdf.cell(0, 6, f"{nao_localizadas} lesao(oes) nao puderam ser localizadas automaticamente no corpo.", ln=True)
+        pdf.set_text_color(0, 0, 0)
 
 
 def preparar_dados_relatorio(df_avaliacao_atleta, ano, av):
