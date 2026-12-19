@@ -1,6 +1,7 @@
 import io
 import os
 import re
+import textwrap
 import unicodedata
 import urllib.request
 import zipfile
@@ -310,6 +311,7 @@ def gauge(valor, titulo, min_val=0, max_val=100, valor_anterior=None, var=None, 
     indicator_kwargs = dict(
         mode="gauge+number",
         value=val,
+        domain={'x': [0, 1], 'y': [0, 1]},
         number={'font': {'size': 22, 'color': COR_TEXTO}},
         title={'text': f"<b>{titulo}</b>", 'font': {'size': 13, 'color': COR_TEXTO_SECUNDARIO}},
         gauge={
@@ -357,9 +359,17 @@ def gauge(valor, titulo, min_val=0, max_val=100, valor_anterior=None, var=None, 
                 {'range': [corte["min"], corte["max"]], 'color': 'rgba(110,139,90,0.18)'},
                 {'range': [corte["max"], max_val], 'color': 'rgba(200,16,46,0.10)'},
             ]
-            # duas linhas de corte (mínimo e máximo da faixa) — o recurso
-            # "threshold" do Plotly só desenha uma linha, então a segunda é
-            # adicionada depois, por cima da figura, como uma forma (shape).
+            # o recurso "threshold" do Plotly só desenha UMA linha por
+            # Indicator — para mostrar as duas linhas da faixa (mínimo e
+            # máximo) usamos um segundo Indicator igual, com o mesmo
+            # domínio (mesma posição/tamanho exatos), mas invisível
+            # (sem número, sem barra, sem fundo), só para desenhar a
+            # segunda linha de corte por cima do primeiro.
+            indicator_kwargs['gauge']['threshold'] = {
+                'line': {'color': COR_TEXTO, 'width': 3},
+                'thickness': 0.85,
+                'value': corte["max"],
+            }
 
     variacao = variacao_percentual(val, valor_anterior)
     if variacao is not None:
@@ -375,13 +385,27 @@ def gauge(valor, titulo, min_val=0, max_val=100, valor_anterior=None, var=None, 
 
     fig = go.Figure(go.Indicator(**indicator_kwargs))
 
-    # Para o tipo "faixa" (rotação interna/externa), os dois limites já
-    # ficam visíveis através das faixas coloridas (steps) acima — verde
-    # dentro do parâmetro, vermelho claro fora. Tentar desenhar as duas
-    # linhas de corte manualmente por cima do arco exigiria replicar a
-    # geometria interna do gauge do Plotly (que não é documentada/estável),
-    # e um teste visual mostrou o resultado mal posicionado; por isso o
-    # realce por cor foi mantido como a única marcação nesse caso.
+    if corte is not None and corte["tipo"] == "faixa":
+        # segundo Indicator sobreposto (mesmo domínio exato do primeiro),
+        # totalmente transparente, só para desenhar a linha de corte do
+        # valor MÍNIMO da faixa (a do máximo já foi desenhada acima, no
+        # Indicator principal).
+        fig.add_trace(go.Indicator(
+            mode="gauge",
+            value=val,
+            domain={'x': [0, 1], 'y': [0, 1]},
+            gauge={
+                'axis': {'range': [min_val, max_val], 'visible': False},
+                'bar': {'color': 'rgba(0,0,0,0)'},
+                'bgcolor': 'rgba(0,0,0,0)',
+                'borderwidth': 0,
+                'threshold': {
+                    'line': {'color': COR_TEXTO, 'width': 3},
+                    'thickness': 0.85,
+                    'value': corte["min"],
+                },
+            },
+        ))
 
     # Altura/margens compactas para caber mais de um gauge por linha,
     # mantendo o número e o rótulo legíveis.
@@ -507,6 +531,13 @@ REGIOES_CORPO = {
 CORPO_X_RANGE = (-3, 3)
 CORPO_Y_RANGE = (0, 10)
 
+# a área visível do gráfico é mais larga/alta que a imagem do corpo em si
+# (que continua ocupando só CORPO_X_RANGE/CORPO_Y_RANGE) — essa margem
+# extra é o espaço reservado pras caixas de texto das lesões não saírem
+# cortadas da tela.
+EIXO_X_RANGE = (CORPO_X_RANGE[0] - 3.8, CORPO_X_RANGE[1] + 3.8)
+EIXO_Y_RANGE = (CORPO_Y_RANGE[0] - 0.3, CORPO_Y_RANGE[1] + 0.5)
+
 
 def _frac_para_dado(x_frac, y_frac):
     x = (x_frac - 0.5) * (CORPO_X_RANGE[1] - CORPO_X_RANGE[0])
@@ -514,17 +545,43 @@ def _frac_para_dado(x_frac, y_frac):
     return x, y
 
 
-def localizar_no_corpo(texto_local):
-    """Procura, dentro do texto livre de 'Local' da lesão, qual região
-    cadastrada em REGIOES_CORPO está mencionada, e de qual lado (direita/
-    esquerda), usando correspondência por palavra inteira (\\b) para não
-    confundir, por exemplo, 'braço' com 'antebraço'. Retorna uma lista de
-    pontos [(view, x_frac, y_frac), ...] — 1 ponto se o lado for
-    identificado, ou os 2 (ambos os lados) se não for."""
-    if not isinstance(texto_local, str) or not texto_local.strip():
+# nomes de coluna aceitos (já normalizados: minúsculo, sem acento) para a
+# região do corpo e para o lado da lesão, nessa ordem de preferência.
+COLUNAS_REGIAO_ACEITAS = ("regiao_do_corpo", "regiao", "local", "local_da_lesao")
+COLUNAS_LATERALIDADE_ACEITAS = ("lateralidade", "lado")
+
+
+def _achar_coluna(colunas, nomes_aceitos):
+    normalizadas = {_remover_acentos(c.lower()): c for c in colunas}
+    for nome in nomes_aceitos:
+        if nome in normalizadas:
+            return normalizadas[nome]
+    return None
+
+
+def _limpar_texto_regiao(texto_regiao):
+    """Remove um eventual código/prefixo tipo 'TP - ' ou 'F - ' que algumas
+    linhas trazem antes do nome da região, só para exibição."""
+    if not isinstance(texto_regiao, str):
+        return ""
+    return re.sub(r"^\s*[A-Za-zÀ-ÿ]{1,4}\s*-\s*", "", texto_regiao.strip())
+
+
+def localizar_no_corpo(texto_regiao, lateralidade=None):
+    """Procura, no texto da região da lesão (ex: 'TP - Coxa posterior'),
+    qual região cadastrada em REGIOES_CORPO está mencionada, usando
+    correspondência por palavra inteira (\\b) para não confundir, por
+    exemplo, 'braço' com 'antebraço'.
+
+    O lado (direita/esquerda) vem preferencialmente da coluna própria de
+    lateralidade; se ela não vier preenchida, tenta extrair do próprio
+    texto da região como alternativa. Retorna uma lista de pontos
+    [(view, x_frac, y_frac), ...] — 1 ponto se o lado for identificado,
+    ou os 2 (ambos os lados) se não for."""
+    if not isinstance(texto_regiao, str) or not texto_regiao.strip():
         return []
 
-    texto = _remover_acentos(texto_local.strip().lower())
+    texto = _remover_acentos(texto_regiao.strip().lower())
 
     melhor_regiao = None
     melhor_tamanho = -1
@@ -543,8 +600,10 @@ def localizar_no_corpo(texto_local):
     if len(pontos) == 1:
         return pontos
 
-    lado_direito = bool(re.search(r"\bdireit[ao]\b", texto))
-    lado_esquerdo = bool(re.search(r"\besquerd[ao]\b", texto))
+    texto_lado = _remover_acentos(str(lateralidade)).strip().lower() if isinstance(lateralidade, str) and lateralidade.strip() else texto
+
+    lado_direito = bool(re.search(r"\bdireit[ao]\b", texto_lado))
+    lado_esquerdo = bool(re.search(r"\besquerd[ao]\b", texto_lado))
 
     if lado_direito and not lado_esquerdo:
         # por convenção de calibração, o primeiro ponto é o lado esquerdo
@@ -556,16 +615,55 @@ def localizar_no_corpo(texto_local):
     return pontos
 
 
+def _texto_caixa_lesao(lesao, coluna_regiao, coluna_lateralidade):
+    """Monta o texto (em HTML simples, aceito pelas anotações do Plotly)
+    de UMA lesão, no formato: 'Diagnóstico — Região (Lado, Tipo)' seguido
+    de 'Data · Afastamento'."""
+
+    def valor(nome_coluna):
+        v = lesao.get(nome_coluna) if nome_coluna else None
+        return str(v).strip() if pd.notna(v) and str(v).strip() not in ("", "None") else ""
+
+    diagnostico = valor("Diagnostico") or valor("Diagnóstico") or "Lesão"
+    regiao = _limpar_texto_regiao(valor(coluna_regiao))
+    lado = valor(coluna_lateralidade)
+    tipo = valor("Tipo_da_lesão") or valor("Tipo_da_lesao")
+    data = valor("Data_da_lesão") or valor("Data_da_lesao")
+    afastamento = valor("Tempo_de_afastamento")
+
+    complemento = ", ".join(p for p in (lado, tipo) if p)
+    titulo_plano = diagnostico
+    if regiao:
+        titulo_plano += f" — {regiao}"
+    if complemento:
+        titulo_plano += f" ({complemento})"
+
+    # quebra o título em várias linhas curtas, pra caixa não ficar larga
+    # demais e sair da área visível do gráfico.
+    titulo_quebrado = "<br>".join(textwrap.wrap(titulo_plano, width=26)) or titulo_plano
+    linha_titulo = f"<b>{titulo_quebrado}</b>"
+
+    linha_info = " · ".join(
+        p for p in (
+            f"Data: {data}" if data else "",
+            f"Afastamento: {afastamento} dias" if afastamento else "",
+        ) if p
+    )
+
+    return linha_titulo + (f"<br><span style='font-size:11px'>{linha_info}</span>" if linha_info else "")
+
+
 def montar_figura_corpo(lesoes_df, view):
-    """Monta a figura do boneco (frente ou costas) com uma seta apontando
-    para cada lesão localizável nessa vista, mostrando os dados da lesão
-    ao passar o mouse (hover)."""
+    """Monta a figura do boneco (frente ou costas) com uma seta + caixa de
+    texto para cada REGIÃO lesionada nessa vista — se o atleta tiver mais
+    de uma lesão na mesma região, todas aparecem juntas, empilhadas dentro
+    de uma única caixa."""
     caminho_imagem = CORPO_FRENTE_PATH if view == "frente" else CORPO_COSTAS_PATH
 
     fig = go.Figure()
 
-    fig.update_xaxes(range=list(CORPO_X_RANGE), visible=False, fixedrange=True)
-    fig.update_yaxes(range=list(CORPO_Y_RANGE), visible=False, fixedrange=True, scaleanchor="x")
+    fig.update_xaxes(range=list(EIXO_X_RANGE), visible=False, fixedrange=True)
+    fig.update_yaxes(range=list(EIXO_Y_RANGE), visible=False, fixedrange=True, scaleanchor="x")
 
     if os.path.exists(caminho_imagem):
         fig.add_layout_image(dict(
@@ -578,50 +676,80 @@ def montar_figura_corpo(lesoes_df, view):
             layer="below",
         ))
 
-    colunas_texto = [c for c in lesoes_df.columns if c.lower() not in ("nome",)]
+    coluna_regiao = _achar_coluna(lesoes_df.columns, COLUNAS_REGIAO_ACEITAS)
+    coluna_lateralidade = _achar_coluna(lesoes_df.columns, COLUNAS_LATERALIDADE_ACEITAS)
 
-    anotacoes = []
-    pontas_x, pontas_y, textos_hover = [], [], []
+    # agrupa as lesões por ponto exato no boneco (view, x_frac, y_frac) —
+    # assim, duas lesões na mesma região viram UMA caixa só, com as duas
+    # listadas dentro.
+    grupos = {}
 
     for _, lesao in lesoes_df.iterrows():
-        coluna_local = next((c for c in lesoes_df.columns if _remover_acentos(c.lower()) in ("local", "local_da_lesao", "regiao")), None)
-        texto_local = lesao.get(coluna_local) if coluna_local else None
-        pontos = localizar_no_corpo(texto_local)
-        pontos = [p for p in pontos if p[0] == view]
+        texto_regiao = lesao.get(coluna_regiao) if coluna_regiao else None
+        lateralidade = lesao.get(coluna_lateralidade) if coluna_lateralidade else None
+        pontos = [p for p in localizar_no_corpo(texto_regiao, lateralidade) if p[0] == view]
 
         if not pontos:
             continue
 
-        detalhes = "<br>".join(
-            f"<b>{c.replace('_', ' ')}:</b> {lesao[c]}"
-            for c in colunas_texto
-            if pd.notna(lesao[c]) and str(lesao[c]).strip() != ""
-        )
+        texto_lesao = _texto_caixa_lesao(lesao, coluna_regiao, coluna_lateralidade)
 
-        for (_, x_frac, y_frac) in pontos:
-            x_ponta, y_ponta = _frac_para_dado(x_frac, y_frac)
-            # a seta nasce um pouco afastada da região (deslocada para a
-            # direita e para cima) e aponta para o ponto da lesão.
-            x_origem = x_ponta + (1.1 if x_ponta <= 0 else -1.1)
-            y_origem = min(y_ponta + 1.3, CORPO_Y_RANGE[1] - 0.3)
+        for ponto in pontos:
+            grupos.setdefault(ponto, []).append(texto_lesao)
 
-            anotacoes.append(dict(
-                x=x_ponta, y=y_ponta, ax=x_origem, ay=y_origem,
-                xref="x", yref="y", axref="x", ayref="y",
-                showarrow=True, arrowhead=3, arrowsize=1.3, arrowwidth=2.5,
-                arrowcolor=COR_PRIMARIA,
-            ))
+    # monta a lista de itens (ponto + texto já combinado) e divide em duas
+    # colunas (esquerda/direita do canvas) pra empilhar as caixas de cima
+    # pra baixo sem sobrepor — cada caixa fica numa coluna fixa fora do
+    # corpo, com uma linha fina ligando até o ponto exato da lesão.
+    itens = []
+    for (_, x_frac, y_frac), textos in grupos.items():
+        x_ponta, y_ponta = _frac_para_dado(x_frac, y_frac)
+        texto_caixa = "<br>—<br>".join(textos)
+        n_linhas = texto_caixa.count("<br>") + 1
+        altura_estimada = 0.60 * n_linhas + 0.55
+        itens.append(dict(x_ponta=x_ponta, y_ponta=y_ponta, texto=texto_caixa, altura=altura_estimada))
 
-            pontas_x.append(x_ponta)
-            pontas_y.append(y_ponta)
-            textos_hover.append(detalhes if detalhes else "Sem detalhes adicionais")
+    x_coluna = CORPO_X_RANGE[1] + 0.7  # logo após a borda direita do corpo
+    y_topo = CORPO_Y_RANGE[1] - 0.2
+    gap = 0.5
+
+    coluna_esquerda = sorted([i for i in itens if i["x_ponta"] <= 0], key=lambda i: -i["y_ponta"])
+    coluna_direita = sorted([i for i in itens if i["x_ponta"] > 0], key=lambda i: -i["y_ponta"])
+
+    def _empilhar(coluna, x_origem_coluna, xanchor):
+        y_cursor = y_topo
+        for item in coluna:
+            item["x_origem"] = x_origem_coluna
+            item["y_origem"] = y_cursor - item["altura"] / 2
+            item["xanchor"] = xanchor
+            y_cursor -= item["altura"] + gap
+
+    _empilhar(coluna_esquerda, -x_coluna, "right")
+    _empilhar(coluna_direita, x_coluna, "left")
+
+    anotacoes = []
+    pontas_x, pontas_y = [], []
+
+    for item in coluna_esquerda + coluna_direita:
+        anotacoes.append(dict(
+            x=item["x_ponta"], y=item["y_ponta"], ax=item["x_origem"], ay=item["y_origem"],
+            xref="x", yref="y", axref="x", ayref="y",
+            showarrow=True, arrowhead=0, arrowwidth=1.6, arrowcolor=COR_PRIMARIA,
+            text=item["texto"], align="left",
+            font=dict(size=12, color=COR_TEXTO),
+            bgcolor="rgba(255,255,255,0.96)", bordercolor=COR_PRIMARIA, borderwidth=1.3,
+            borderpad=6,
+            xanchor=item["xanchor"],
+        ))
+
+        pontas_x.append(item["x_ponta"])
+        pontas_y.append(item["y_ponta"])
 
     if pontas_x:
         fig.add_trace(go.Scatter(
             x=pontas_x, y=pontas_y, mode="markers",
-            marker=dict(size=16, color=COR_PRIMARIA, line=dict(color="white", width=1)),
-            hovertemplate="%{text}<extra></extra>",
-            text=textos_hover,
+            marker=dict(size=12, color=COR_PRIMARIA, line=dict(color="white", width=1)),
+            hoverinfo="skip",
         ))
 
     fig.update_layout(
@@ -634,6 +762,25 @@ def montar_figura_corpo(lesoes_df, view):
         showlegend=False,
     )
     return fig
+
+
+def contar_lesoes_nao_localizadas(lesoes_df):
+    """Conta quantas lesões não puderam ser associadas a nenhuma região
+    conhecida (independente de vista frente/costas) — usado só para
+    avisar o usuário, sem reexibir os dados brutos em tabela."""
+    coluna_regiao = _achar_coluna(lesoes_df.columns, COLUNAS_REGIAO_ACEITAS)
+    coluna_lateralidade = _achar_coluna(lesoes_df.columns, COLUNAS_LATERALIDADE_ACEITAS)
+
+    if coluna_regiao is None:
+        return len(lesoes_df)
+
+    total = 0
+    for _, lesao in lesoes_df.iterrows():
+        texto_regiao = lesao.get(coluna_regiao)
+        lateralidade = lesao.get(coluna_lateralidade) if coluna_lateralidade else None
+        if not localizar_no_corpo(texto_regiao, lateralidade):
+            total += 1
+    return total
 
 
 # -----------------------
@@ -1054,22 +1201,21 @@ variaveis_mob = [
     ("Rot_externa_esquerda", "Rot Ext E"),
     ("Rot_interna_direita", "Rot Int D"),
     ("Rot_interna_esquerda", "Rot Int E"),
+    ("Dorsiflexão_direita", "Dorsi D", 10, 50),
+    ("Dorsiflexão_esquerda", "Dorsi E", 10, 50),
 ]
 
 variaveis_flex = [
     ("Flexão_quadril_direita", "Flex Q D", 0, 160),
     ("Flexão_quadril_esquerda", "Flex Q E", 0, 160),
-    ("Dorsiflexão_direita", "Dorsi D", 10, 50),
-
-    ("Dorsiflexão_esquerda", "Dorsi E", 10, 50),
     ("Adutores_direita", "Adutor D", 0, 30),
     ("Adutores_esquerda", "Adutor E", 0, 30),
 
     ("Reto_femoral_direita", "Reto Fem D", 50, 120),
     ("Reto_femoral_esquerda", "Reto Fem E", 50, 120),
     ("IQT_direita", "IQT D", 90, 180),
-
     ("IQT_esquerda", "IQT E", 90, 180),
+
     ("Iliopsoas_direita", "Ilio D", -20, 20),
     ("Iliopsoas_esquerda", "Ilio E", -20, 20),
 ]
@@ -1202,36 +1348,19 @@ with st.container(border=True):
     if lesoes.empty:
         st.info("Nenhuma lesão registrada para esse atleta.")
     else:
-        st.dataframe(lesoes, use_container_width=True)
-
-        st.write("")
-        st.caption("Passe o mouse sobre a seta/ponto para ver os dados da lesão.")
-
-        tem_frente = any(
-            p[0] == "frente"
-            for _, lesao in lesoes.iterrows()
-            for p in localizar_no_corpo(lesao.get(next(
-                (c for c in lesoes.columns if _remover_acentos(c.lower()) in ("local", "local_da_lesao", "regiao")), None
-            )))
-        )
-        tem_costas = any(
-            p[0] == "costas"
-            for _, lesao in lesoes.iterrows()
-            for p in localizar_no_corpo(lesao.get(next(
-                (c for c in lesoes.columns if _remover_acentos(c.lower()) in ("local", "local_da_lesao", "regiao")), None
-            )))
-        )
-
         col_corpo_frente, col_corpo_costas = st.columns(2)
 
         with col_corpo_frente:
             st.markdown("<p style='text-align:center; color:#52514E;'>Vista frontal</p>", unsafe_allow_html=True)
             st.plotly_chart(montar_figura_corpo(lesoes, "frente"), use_container_width=True, config={"displayModeBar": False})
-            if not tem_frente:
-                st.caption("Nenhuma lesão localizável nessa vista.")
 
         with col_corpo_costas:
             st.markdown("<p style='text-align:center; color:#52514E;'>Vista posterior</p>", unsafe_allow_html=True)
             st.plotly_chart(montar_figura_corpo(lesoes, "costas"), use_container_width=True, config={"displayModeBar": False})
-            if not tem_costas:
-                st.caption("Nenhuma lesão localizável nessa vista.")
+
+        nao_localizadas = contar_lesoes_nao_localizadas(lesoes)
+        if nao_localizadas:
+            st.caption(
+                f"{nao_localizadas} lesão(ões) não puderam ser localizadas automaticamente no "
+                f"corpo (região não reconhecida)."
+            )
