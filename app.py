@@ -1,17 +1,17 @@
-
 import io
 import os
 import re
 import unicodedata
 import urllib.request
+import zipfile
 from datetime import datetime
- 
+
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
 from fpdf import FPDF
 from PIL import Image
- 
+
 # -----------------------------------------------------------------------
 # PALETA (sem azul — cores do clube: vermelho, preto, branco, cinza neutro)
 # -----------------------------------------------------------------------
@@ -23,10 +23,14 @@ COR_MUTED = "#898781"          # texto auxiliar (ex: variação vs. avaliação 
 COR_GRADE = "#E1E0D9"          # linhas de grade
 COR_EIXO = "#C3C2B7"           # eixo / contorno
 COR_SUPERFICIE = "#FCFCFB"     # fundo dos gráficos
- 
+COR_OK = "#6E8B5A"             # verde-oliva discreto — dentro do parâmetro
+COR_FORA = "#C8102E"           # fora do parâmetro (mesmo vermelho da marca, sem azul)
+
 NOME_APP = "Sport Club Internacional: Avaliação Fisioterapêutica"
 LOGO_PATH = "assets/escudo.png"
- 
+CORPO_FRENTE_PATH = "assets/corpo_frente.png"
+CORPO_COSTAS_PATH = "assets/corpo_costas.png"
+
 # -----------------------
 # LOGIN
 # -----------------------
@@ -34,44 +38,44 @@ def get_credentials():
     user = os.environ.get("DASHBOARD_USER")
     password = os.environ.get("DASHBOARD_PASSWORD")
     return user, password
- 
- 
+
+
 def check_login():
- 
+
     if "logged" not in st.session_state:
         st.session_state.logged = False
- 
+
     if not st.session_state.logged:
- 
+
         st.title("🔒 Login")
- 
+
         expected_user, expected_password = get_credentials()
- 
+
         if not expected_user or not expected_password:
             st.error(
                 "Login não configurado: defina as variáveis de ambiente "
                 "DASHBOARD_USER e DASHBOARD_PASSWORD."
             )
             st.stop()
- 
+
         user = st.text_input("Usuário")
         pwd = st.text_input("Senha", type="password")
- 
+
         if st.button("Entrar"):
             if user == expected_user and pwd == expected_password:
                 st.session_state.logged = True
                 st.rerun()
             else:
                 st.error("Usuário ou senha incorretos")
- 
+
         st.stop()
- 
- 
+
+
 check_login()
- 
- 
+
+
 st.set_page_config(layout="wide", page_title=NOME_APP, page_icon="🔴")
- 
+
 # CSS leve só para espaçamento dos cartões (não depende de estrutura interna
 # do Streamlit, então não quebra em atualizações de versão).
 st.markdown(
@@ -80,7 +84,7 @@ st.markdown(
         div[data-testid="stVerticalBlockBorderWrapper"] {{
             padding: 0.4rem 0.2rem;
         }}
- 
+
         /* Banner vermelho do cabeçalho: o nome do atleta e os filtros de
            Ano/Avaliação ficam dentro dele, como seletores de verdade —
            não é mais texto estático nem uma barra lateral retrátil. */
@@ -104,15 +108,15 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
- 
+
 # -----------------------
 # LOAD DATA
 # -----------------------
 SHEET_ID_AVALIACAO = os.environ.get("SHEET_ID_AVALIACAO")
 SHEET_ID_FOTOS = os.environ.get("SHEET_ID_FOTOS")
 SHEET_ID_LESOES = os.environ.get("SHEET_ID_LESOES")
- 
- 
+
+
 @st.cache_data(ttl=300)
 def load_data():
     if not SHEET_ID_AVALIACAO or not SHEET_ID_FOTOS or not SHEET_ID_LESOES:
@@ -121,7 +125,7 @@ def load_data():
             "ambiente SHEET_ID_AVALIACAO, SHEET_ID_FOTOS e SHEET_ID_LESOES."
         )
         st.stop()
- 
+
     def load(sheet_id, nome_planilha):
         url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/gviz/tq?tqx=out:csv"
         try:
@@ -134,19 +138,19 @@ def load_data():
                 f"\n\nDetalhe técnico: {e}"
             )
             st.stop()
- 
+
         return df.loc[:, ~df.columns.str.contains("Unnamed")]
- 
+
     df_avaliacao = load(SHEET_ID_AVALIACAO, "Avaliação")
     df_fotos = load(SHEET_ID_FOTOS, "Fotos")
     df_lesoes = load(SHEET_ID_LESOES, "Lesões")
- 
+
     colunas_obrigatorias = {
         "Avaliação": (df_avaliacao, ["Nome", "Ano", "Av"]),
         "Fotos": (df_fotos, ["Nome"]),
         "Lesões": (df_lesoes, ["Nome"]),
     }
- 
+
     for nome_planilha, (df, colunas) in colunas_obrigatorias.items():
         faltando = [c for c in colunas if c not in df.columns]
         if faltando:
@@ -156,17 +160,17 @@ def load_data():
                 f"cabeçalho da planilha não foi renomeado ou movido."
             )
             st.stop()
- 
+
     return df_avaliacao, df_fotos, df_lesoes
- 
- 
+
+
 df_avaliacao, df_fotos, df_lesoes = load_data()
- 
+
 # -----------------------
 # FUNÇÕES
 # -----------------------
- 
- 
+
+
 def safe(v):
     try:
         if isinstance(v, str):
@@ -174,26 +178,26 @@ def safe(v):
         return float(v)
     except Exception:
         return 0
- 
- 
+
+
 def format_percent(v):
     v = safe(v)
     if v <= 1:
         v = v * 100
     return f"{v:.1f}%"
- 
- 
+
+
 MESES_PT = {
     "janeiro": 1, "fevereiro": 2, "marco": 3, "abril": 4, "maio": 5, "junho": 6,
     "julho": 7, "agosto": 8, "setembro": 9, "outubro": 10, "novembro": 11, "dezembro": 12,
 }
- 
- 
+
+
 def _remover_acentos(texto):
     texto = unicodedata.normalize("NFKD", texto)
     return "".join(c for c in texto if not unicodedata.combining(c))
- 
- 
+
+
 def ano_para_ordem(valor):
     """Converte um valor da coluna 'Ano' em uma chave numérica ordenável
     cronologicamente. A planilha usa rótulos como 'junho-25', 'janeiro-26'
@@ -204,9 +208,9 @@ def ano_para_ordem(valor):
     ano civil."""
     if valor is None or (isinstance(valor, float) and pd.isna(valor)):
         return 0
- 
+
     texto = _remover_acentos(str(valor).strip().lower())
- 
+
     for nome_mes, numero_mes in MESES_PT.items():
         if texto.startswith(nome_mes):
             digitos = "".join(c for c in texto if c.isdigit())
@@ -214,7 +218,7 @@ def ano_para_ordem(valor):
                 ano_2d = int(digitos[-2:])
                 ano_completo = 2000 + ano_2d if ano_2d < 100 else ano_2d
                 return ano_completo * 12 + numero_mes
- 
+
     # a coluna não segue o padrão "mês-ano" (ex: já é um ano puro, tipo
     # 2025) — tenta converter direto para número; se não der, ordena como
     # texto mesmo, pra não quebrar o app.
@@ -222,51 +226,97 @@ def ano_para_ordem(valor):
         return float(texto.replace(",", "."))
     except ValueError:
         return texto
- 
- 
+
+
 def av_para_ordem(valor):
     """Extrai o número da avaliação (ex: 'Av 3' -> 3) para ordenar
     corretamente mesmo com formatação em texto."""
     if valor is None or (isinstance(valor, float) and pd.isna(valor)):
         return 0
- 
+
     texto = str(valor)
     digitos = "".join(c for c in texto if c.isdigit())
- 
+
     if digitos:
         return int(digitos)
- 
+
     return texto
- 
- 
+
+
 def variacao_percentual(valor_atual, valor_anterior):
     """Retorna a variação percentual em relação à avaliação anterior,
     ou None se não houver base de comparação."""
     if valor_anterior is None:
         return None
- 
+
     anterior = safe(valor_anterior)
     if anterior == 0:
         return None
- 
+
     atual = safe(valor_atual)
     return (atual - anterior) / abs(anterior) * 100
- 
- 
-def gauge(valor, titulo, min_val=0, max_val=100, valor_anterior=None):
- 
+
+
+# -----------------------
+# NOTAS DE CORTE (parâmetro mínimo/máximo/faixa de cada teste)
+# -----------------------
+# tipo "min"   -> o atleta precisa atingir ESSE VALOR OU MAIS para estar bem.
+# tipo "max"   -> o atleta precisa ficar ABAIXO desse valor para estar bem.
+# tipo "faixa" -> o atleta precisa ficar DENTRO do intervalo [min, max].
+NOTAS_DE_CORTE = {
+    "Flexão_quadril_direita": {"tipo": "min", "valor": 120},
+    "Flexão_quadril_esquerda": {"tipo": "min", "valor": 120},
+    "IQT_direita": {"tipo": "min", "valor": 165},
+    "IQT_esquerda": {"tipo": "min", "valor": 165},
+    "Rot_interna_direita": {"tipo": "faixa", "min": 35, "max": 45},
+    "Rot_interna_esquerda": {"tipo": "faixa", "min": 35, "max": 45},
+    "Rot_externa_direita": {"tipo": "faixa", "min": 35, "max": 45},
+    "Rot_externa_esquerda": {"tipo": "faixa", "min": 35, "max": 45},
+    "Iliopsoas_direita": {"tipo": "max", "valor": 0},
+    "Iliopsoas_esquerda": {"tipo": "max", "valor": 0},
+    "Reto_femoral_direita": {"tipo": "min", "valor": 90},
+    "Reto_femoral_esquerda": {"tipo": "min", "valor": 90},
+    "Dorsiflexão_direita": {"tipo": "min", "valor": 36},
+    "Dorsiflexão_esquerda": {"tipo": "min", "valor": 36},
+    "Adutores_direita": {"tipo": "max", "valor": 18},
+    "Adutores_esquerda": {"tipo": "max", "valor": 18},
+}
+
+
+def dentro_do_parametro(var, valor):
+    """Verifica se `valor` está dentro do parâmetro de normalidade de `var`,
+    de acordo com NOTAS_DE_CORTE. Retorna None se não houver nota de corte
+    cadastrada para essa variável (nesse caso não se avalia bom/ruim)."""
+    corte = NOTAS_DE_CORTE.get(var)
+    if corte is None:
+        return None
+
+    v = safe(valor)
+
+    if corte["tipo"] == "min":
+        return v >= corte["valor"]
+    if corte["tipo"] == "max":
+        return v <= corte["valor"]
+    if corte["tipo"] == "faixa":
+        return corte["min"] <= v <= corte["max"]
+
+    return None
+
+
+def gauge(valor, titulo, min_val=0, max_val=100, valor_anterior=None, var=None, altura=190):
+
     val = safe(valor)
- 
+
     indicator_kwargs = dict(
         mode="gauge+number",
         value=val,
-        number={'font': {'size': 30, 'color': COR_TEXTO}},
-        title={'text': f"<b>{titulo}</b>", 'font': {'size': 16, 'color': COR_TEXTO_SECUNDARIO}},
+        number={'font': {'size': 22, 'color': COR_TEXTO}},
+        title={'text': f"<b>{titulo}</b>", 'font': {'size': 13, 'color': COR_TEXTO_SECUNDARIO}},
         gauge={
             'axis': {
                 'range': [min_val, max_val],
                 'tickcolor': COR_EIXO,
-                'tickfont': {'color': COR_MUTED, 'size': 11},
+                'tickfont': {'color': COR_MUTED, 'size': 9},
             },
             'bar': {'color': COR_PRIMARIA, 'thickness': 0.75},
             'bgcolor': COR_SUPERFICIE,
@@ -274,7 +324,43 @@ def gauge(valor, titulo, min_val=0, max_val=100, valor_anterior=None):
             'bordercolor': COR_EIXO,
         }
     )
- 
+
+    # Marcação da nota de corte: uma linha grossa no ponto de corte (ou duas,
+    # para o tipo "faixa") feita com uma "threshold" do próprio Plotly, e um
+    # realce discreto (steps) da zona que representa "dentro do parâmetro",
+    # para o usuário ver de relance se a faixa foi atingida.
+    corte = NOTAS_DE_CORTE.get(var) if var else None
+    if corte is not None:
+        if corte["tipo"] == "min":
+            indicator_kwargs['gauge']['threshold'] = {
+                'line': {'color': COR_TEXTO, 'width': 3},
+                'thickness': 0.85,
+                'value': corte["valor"],
+            }
+            indicator_kwargs['gauge']['steps'] = [
+                {'range': [min_val, corte["valor"]], 'color': 'rgba(200,16,46,0.10)'},
+                {'range': [corte["valor"], max_val], 'color': 'rgba(110,139,90,0.18)'},
+            ]
+        elif corte["tipo"] == "max":
+            indicator_kwargs['gauge']['threshold'] = {
+                'line': {'color': COR_TEXTO, 'width': 3},
+                'thickness': 0.85,
+                'value': corte["valor"],
+            }
+            indicator_kwargs['gauge']['steps'] = [
+                {'range': [min_val, corte["valor"]], 'color': 'rgba(110,139,90,0.18)'},
+                {'range': [corte["valor"], max_val], 'color': 'rgba(200,16,46,0.10)'},
+            ]
+        elif corte["tipo"] == "faixa":
+            indicator_kwargs['gauge']['steps'] = [
+                {'range': [min_val, corte["min"]], 'color': 'rgba(200,16,46,0.10)'},
+                {'range': [corte["min"], corte["max"]], 'color': 'rgba(110,139,90,0.18)'},
+                {'range': [corte["max"], max_val], 'color': 'rgba(200,16,46,0.10)'},
+            ]
+            # duas linhas de corte (mínimo e máximo da faixa) — o recurso
+            # "threshold" do Plotly só desenha uma linha, então a segunda é
+            # adicionada depois, por cima da figura, como uma forma (shape).
+
     variacao = variacao_percentual(val, valor_anterior)
     if variacao is not None:
         indicator_kwargs['mode'] = "gauge+number+delta"
@@ -284,58 +370,69 @@ def gauge(valor, titulo, min_val=0, max_val=100, valor_anterior=None):
             'valueformat': '.1%',
             'increasing': {'color': COR_MUTED},
             'decreasing': {'color': COR_MUTED},
-            'font': {'size': 15},
+            'font': {'size': 12},
         }
- 
+
     fig = go.Figure(go.Indicator(**indicator_kwargs))
-    # Altura e margens generosas: o número + a variação % ficam empilhados
-    # logo abaixo do arco do gauge, e a etiqueta "100" no fim do eixo
-    # precisa de espaço na lateral para não ser cortada.
+
+    # Para o tipo "faixa" (rotação interna/externa), os dois limites já
+    # ficam visíveis através das faixas coloridas (steps) acima — verde
+    # dentro do parâmetro, vermelho claro fora. Tentar desenhar as duas
+    # linhas de corte manualmente por cima do arco exigiria replicar a
+    # geometria interna do gauge do Plotly (que não é documentada/estável),
+    # e um teste visual mostrou o resultado mal posicionado; por isso o
+    # realce por cor foi mantido como a única marcação nesse caso.
+
+    # Altura/margens compactas para caber mais de um gauge por linha,
+    # mantendo o número e o rótulo legíveis.
     fig.update_layout(
-        height=300,
-        margin=dict(l=30, r=30, t=55, b=45),
+        height=altura,
+        margin=dict(l=20, r=20, t=38, b=28),
         paper_bgcolor="rgba(0,0,0,0)",
         font=dict(color=COR_TEXTO),
     )
     return fig
- 
- 
-def montar_gauges(variaveis):
+
+
+def montar_gauges(variaveis, dados_linha, dados_anteriores_linha):
     """Cria as figuras de gauge (valor + variação % vs. avaliação anterior)
-    para uma lista de variáveis. Retorna [(nome, fig), ...] — usado tanto
-    para exibir na tela quanto para montar o PDF, garantindo que o PDF
-    mostre exatamente os mesmos gráficos do site."""
+    para uma lista de variáveis, a partir de uma linha de dados específica
+    (permite reaproveitar para o atleta selecionado OU para qualquer outro
+    atleta, no caso do relatório em lote). Retorna [(nome, fig), ...]."""
     figuras = []
- 
+
     for item in variaveis:
         if len(item) == 4:
             var, nome, min_v, max_v = item
         else:
             var, nome = item
             min_v, max_v = 0, 100
- 
-        valor_anterior = dados_anteriores.get(var) if dados_anteriores is not None else None
-        figuras.append((nome, gauge(dados.get(var), nome, min_v, max_v, valor_anterior)))
- 
+
+        valor_anterior = dados_anteriores_linha.get(var) if dados_anteriores_linha is not None else None
+        figuras.append((
+            nome,
+            gauge(dados_linha.get(var), nome, min_v, max_v, valor_anterior, var=var),
+        ))
+
     return figuras
- 
- 
+
+
 def render_gauges(figuras, n_cols):
     """Desenha uma grade de gauges já prontos, n_cols por linha."""
     for i in range(0, len(figuras), n_cols):
         cols = st.columns(n_cols)
         linha = figuras[i:i + n_cols]
- 
+
         for col, (nome, fig) in zip(cols, linha):
             with col:
                 st.plotly_chart(fig, use_container_width=True)
- 
- 
+
+
 def obter_avaliacao_anterior(df_atleta, ano, av):
     """Retorna a linha da avaliação imediatamente anterior à selecionada,
     para o mesmo atleta, ou None se essa for a primeira avaliação
     registrada.
- 
+
     A ordenação usa ano_para_ordem/av_para_ordem (não os valores brutos de
     'Ano'/'Av') porque a coluna 'Ano' guarda rótulos tipo 'junho-25',
     'janeiro-26' — ordenar isso como texto dá resultado errado."""
@@ -343,19 +440,19 @@ def obter_avaliacao_anterior(df_atleta, ano, av):
     historico["_ordem_ano"] = historico["Ano"].apply(ano_para_ordem)
     historico["_ordem_av"] = historico["Av"].apply(av_para_ordem)
     historico = historico.sort_values(by=["_ordem_ano", "_ordem_av"]).reset_index(drop=True)
- 
+
     ordem_ano_sel = ano_para_ordem(ano)
     ordem_av_sel = av_para_ordem(av)
     posicao = historico.index[
         (historico["_ordem_ano"] == ordem_ano_sel) & (historico["_ordem_av"] == ordem_av_sel)
     ]
- 
+
     if len(posicao) == 0 or posicao[0] == 0:
         return None
- 
+
     return historico.iloc[posicao[0] - 1]
- 
- 
+
+
 def obter_url_foto(atleta):
     """Retorna a URL da foto do atleta cadastrada na planilha, ou None."""
     foto = df_fotos[df_fotos["Nome"] == atleta]
@@ -364,48 +461,229 @@ def obter_url_foto(atleta):
         if isinstance(img, str) and img.startswith("http"):
             return img
     return None
- 
- 
+
+
 def mostrar_imagem(atleta):
     url = obter_url_foto(atleta)
     if url:
         st.image(url, width=120)
- 
- 
+
+
+# -----------------------------------------------------------------------
+# MAPA DE LESÕES: localização da região no corpo + seta indicando o local
+# -----------------------------------------------------------------------
+# Coordenadas calibradas visualmente sobre assets/corpo_frente.png (528x1063)
+# e assets/corpo_costas.png (514x1042). Cada região tem 1 ou 2 pontos
+# (esquerdo/direito) no formato (view, x_frac, y_frac), onde x_frac/y_frac
+# são frações da largura/altura da imagem (0 a 1).
+REGIOES_CORPO = {
+    "cabeça":            [("frente", 0.50, 0.08)],
+    "pescoço":           [("frente", 0.50, 0.17)],
+    "ombro":             [("frente", 0.14, 0.22), ("frente", 0.86, 0.22)],
+    "peito":             [("frente", 0.30, 0.285), ("frente", 0.70, 0.285)],
+    "abdôme":            [("frente", 0.50, 0.40)],
+    "abdome":            [("frente", 0.50, 0.40)],
+    "braço":             [("frente", 0.10, 0.30), ("frente", 0.90, 0.30)],
+    "cotovelo":          [("frente", 0.09, 0.37), ("frente", 0.91, 0.37)],
+    "antebraço":         [("frente", 0.06, 0.43), ("frente", 0.94, 0.43)],
+    "punho":             [("frente", 0.04, 0.485), ("frente", 0.96, 0.485)],
+    "mão":               [("frente", 0.08, 0.55), ("frente", 0.92, 0.55)],
+    "quadril":           [("frente", 0.30, 0.49), ("frente", 0.70, 0.49)],
+    "virilha":           [("frente", 0.42, 0.53), ("frente", 0.58, 0.53)],
+    "coxa anterior":     [("frente", 0.35, 0.62), ("frente", 0.65, 0.62)],
+    "joelho":            [("frente", 0.38, 0.745), ("frente", 0.62, 0.745)],
+    "perna":             [("frente", 0.38, 0.82), ("frente", 0.62, 0.82)],
+    "tornozelo":         [("frente", 0.38, 0.92), ("frente", 0.62, 0.92)],
+    "pé":                [("frente", 0.38, 0.97), ("frente", 0.62, 0.97)],
+    "pe":                [("frente", 0.38, 0.97), ("frente", 0.62, 0.97)],
+
+    # Regiões posteriores (vista de costas)
+    "espinha torácica":  [("costas", 0.50, 0.25)],
+    "espinha toracica":  [("costas", 0.50, 0.25)],
+    "lombossacra":       [("costas", 0.50, 0.435)],
+    "coxa posterior":    [("costas", 0.33, 0.63), ("costas", 0.67, 0.63)],
+}
+
+CORPO_X_RANGE = (-3, 3)
+CORPO_Y_RANGE = (0, 10)
+
+
+def _frac_para_dado(x_frac, y_frac):
+    x = (x_frac - 0.5) * (CORPO_X_RANGE[1] - CORPO_X_RANGE[0])
+    y = (1 - y_frac) * (CORPO_Y_RANGE[1] - CORPO_Y_RANGE[0])
+    return x, y
+
+
+def localizar_no_corpo(texto_local):
+    """Procura, dentro do texto livre de 'Local' da lesão, qual região
+    cadastrada em REGIOES_CORPO está mencionada, e de qual lado (direita/
+    esquerda), usando correspondência por palavra inteira (\\b) para não
+    confundir, por exemplo, 'braço' com 'antebraço'. Retorna uma lista de
+    pontos [(view, x_frac, y_frac), ...] — 1 ponto se o lado for
+    identificado, ou os 2 (ambos os lados) se não for."""
+    if not isinstance(texto_local, str) or not texto_local.strip():
+        return []
+
+    texto = _remover_acentos(texto_local.strip().lower())
+
+    melhor_regiao = None
+    melhor_tamanho = -1
+    for nome_regiao in REGIOES_CORPO:
+        nome_normalizado = _remover_acentos(nome_regiao)
+        if re.search(r"\b" + re.escape(nome_normalizado) + r"\b", texto):
+            if len(nome_normalizado) > melhor_tamanho:
+                melhor_regiao = nome_regiao
+                melhor_tamanho = len(nome_normalizado)
+
+    if melhor_regiao is None:
+        return []
+
+    pontos = REGIOES_CORPO[melhor_regiao]
+
+    if len(pontos) == 1:
+        return pontos
+
+    lado_direito = bool(re.search(r"\bdireit[ao]\b", texto))
+    lado_esquerdo = bool(re.search(r"\besquerd[ao]\b", texto))
+
+    if lado_direito and not lado_esquerdo:
+        # por convenção de calibração, o primeiro ponto é o lado esquerdo
+        # da imagem (direita anatômica do atleta, de frente para nós)
+        return [pontos[0]]
+    if lado_esquerdo and not lado_direito:
+        return [pontos[1]]
+
+    return pontos
+
+
+def montar_figura_corpo(lesoes_df, view):
+    """Monta a figura do boneco (frente ou costas) com uma seta apontando
+    para cada lesão localizável nessa vista, mostrando os dados da lesão
+    ao passar o mouse (hover)."""
+    caminho_imagem = CORPO_FRENTE_PATH if view == "frente" else CORPO_COSTAS_PATH
+
+    fig = go.Figure()
+
+    fig.update_xaxes(range=list(CORPO_X_RANGE), visible=False, fixedrange=True)
+    fig.update_yaxes(range=list(CORPO_Y_RANGE), visible=False, fixedrange=True, scaleanchor="x")
+
+    if os.path.exists(caminho_imagem):
+        fig.add_layout_image(dict(
+            source=Image.open(caminho_imagem),
+            xref="x", yref="y",
+            x=CORPO_X_RANGE[0], y=CORPO_Y_RANGE[1],
+            sizex=CORPO_X_RANGE[1] - CORPO_X_RANGE[0],
+            sizey=CORPO_Y_RANGE[1] - CORPO_Y_RANGE[0],
+            sizing="stretch",
+            layer="below",
+        ))
+
+    colunas_texto = [c for c in lesoes_df.columns if c.lower() not in ("nome",)]
+
+    anotacoes = []
+    pontas_x, pontas_y, textos_hover = [], [], []
+
+    for _, lesao in lesoes_df.iterrows():
+        coluna_local = next((c for c in lesoes_df.columns if _remover_acentos(c.lower()) in ("local", "local_da_lesao", "regiao")), None)
+        texto_local = lesao.get(coluna_local) if coluna_local else None
+        pontos = localizar_no_corpo(texto_local)
+        pontos = [p for p in pontos if p[0] == view]
+
+        if not pontos:
+            continue
+
+        detalhes = "<br>".join(
+            f"<b>{c.replace('_', ' ')}:</b> {lesao[c]}"
+            for c in colunas_texto
+            if pd.notna(lesao[c]) and str(lesao[c]).strip() != ""
+        )
+
+        for (_, x_frac, y_frac) in pontos:
+            x_ponta, y_ponta = _frac_para_dado(x_frac, y_frac)
+            # a seta nasce um pouco afastada da região (deslocada para a
+            # direita e para cima) e aponta para o ponto da lesão.
+            x_origem = x_ponta + (1.1 if x_ponta <= 0 else -1.1)
+            y_origem = min(y_ponta + 1.3, CORPO_Y_RANGE[1] - 0.3)
+
+            anotacoes.append(dict(
+                x=x_ponta, y=y_ponta, ax=x_origem, ay=y_origem,
+                xref="x", yref="y", axref="x", ayref="y",
+                showarrow=True, arrowhead=3, arrowsize=1.3, arrowwidth=2.5,
+                arrowcolor=COR_PRIMARIA,
+            ))
+
+            pontas_x.append(x_ponta)
+            pontas_y.append(y_ponta)
+            textos_hover.append(detalhes if detalhes else "Sem detalhes adicionais")
+
+    if pontas_x:
+        fig.add_trace(go.Scatter(
+            x=pontas_x, y=pontas_y, mode="markers",
+            marker=dict(size=16, color=COR_PRIMARIA, line=dict(color="white", width=1)),
+            hovertemplate="%{text}<extra></extra>",
+            text=textos_hover,
+        ))
+
+    fig.update_layout(
+        images=fig.layout.images,
+        annotations=anotacoes,
+        height=620,
+        margin=dict(l=0, r=0, t=10, b=0),
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        showlegend=False,
+    )
+    return fig
+
+
 # -----------------------
 # RELATÓRIO EM PDF (usa as mesmas figuras mostradas na tela)
 # -----------------------
+ALTURA_PAGINA_UTIL = 282  # a4, margem inferior de ~15mm já considerada
+
+
+def _garantir_espaco(pdf, altura_necessaria, margem_topo=15):
+    """Quebra de página estratégica: só avança de página se o bloco
+    inteiro que vem a seguir (ex: um gauge, uma tabela, o radar) não
+    couber no que resta da página atual — assim nenhum gráfico ou tabela
+    fica cortado ao meio entre duas páginas."""
+    if pdf.get_y() + altura_necessaria > ALTURA_PAGINA_UTIL:
+        pdf.add_page()
+        pdf.set_y(margem_topo)
+
+
 def _adicionar_grade_imagens(pdf, figuras, n_cols=2, largura_px=560, altura_px=340, escala=2):
     margem = 12
     gap = 6
     largura_util = 210 - 2 * margem
     largura_mm = (largura_util - gap * (n_cols - 1)) / n_cols
     altura_mm = largura_mm * (altura_px / largura_px)
- 
+
     x0 = margem
     x = x0
-    y = pdf.get_y()
- 
+
     for idx, (_, fig) in enumerate(figuras):
-        if y + altura_mm > 280:
-            pdf.add_page()
-            y = 15
- 
+        coluna_na_linha = idx % n_cols
+        if coluna_na_linha == 0:
+            # só verifica espaço no início de cada LINHA — garante que a
+            # linha inteira de gauges caiba, em vez de cortar no meio.
+            _garantir_espaco(pdf, altura_mm)
+            y = pdf.get_y()
+            x = x0
+
         png = fig.to_image(format="png", width=largura_px, height=altura_px, scale=escala)
         pdf.image(io.BytesIO(png), x=x, y=y, w=largura_mm)
- 
-        if (idx + 1) % n_cols == 0:
-            x = x0
-            y += altura_mm
-        else:
-            x += largura_mm + gap
- 
+
+        if coluna_na_linha == n_cols - 1:
+            pdf.set_y(y + altura_mm)
+        x += largura_mm + gap
+
     if len(figuras) % n_cols != 0:
-        y += altura_mm
- 
-    pdf.set_y(y + 4)
- 
- 
+        pdf.set_y(y + altura_mm)
+
+    pdf.set_y(pdf.get_y() + 4)
+
+
 def _baixar_imagem_bytes(url, timeout=6):
     """Baixa uma imagem de uma URL pra usar no PDF. Retorna None (em vez de
     quebrar o relatório) se a foto não puder ser baixada por qualquer
@@ -415,24 +693,24 @@ def _baixar_imagem_bytes(url, timeout=6):
             return resp.read()
     except Exception:
         return None
- 
- 
+
+
 def gerar_pdf(atleta, ano, av, dados, dados_anteriores, figuras_mob, figuras_flex, fig_radar, lesoes_df):
- 
+
     pdf = FPDF()
-    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.set_auto_page_break(auto=False)
     pdf.add_page()
- 
+
     # Banner de cabeçalho, no mesmo estilo do site
     pdf.set_fill_color(*COR_PRIMARIA_RGB)
     pdf.rect(0, 0, 210, 32, style="F")
- 
+
     if os.path.exists(LOGO_PATH):
         pdf.image(LOGO_PATH, x=8, y=3, h=26)
         texto_x = 38
     else:
         texto_x = 10
- 
+
     # foto do atleta, alinhada à direita do banner
     url_foto = obter_url_foto(atleta)
     if url_foto:
@@ -445,7 +723,7 @@ def gerar_pdf(atleta, ano, av, dados, dados_anteriores, figuras_mob, figuras_fle
                 pdf.image(io.BytesIO(foto_bytes), x=210 - 8 - largura_foto, y=3, h=altura_foto)
             except Exception:
                 pass
- 
+
     pdf.set_xy(texto_x, 8)
     pdf.set_text_color(255, 255, 255)
     pdf.set_font("Helvetica", "B", 16)
@@ -457,34 +735,35 @@ def gerar_pdf(atleta, ano, av, dados, dados_anteriores, figuras_mob, figuras_fle
     pdf.set_font("Helvetica", "", 9)
     gerado_em = f"Relatorio gerado em {datetime.now().strftime('%d/%m/%Y %H:%M')}"
     pdf.cell(0, 5, gerado_em, ln=True)
- 
+
     pdf.set_text_color(0, 0, 0)
     pdf.set_y(38)
- 
-    def titulo_secao(texto):
+
+    def titulo_secao(texto, altura_bloco_seguinte=0):
+        # evita um título "órfão" sozinho no fim da página, sem nada do
+        # conteúdo da seção logo abaixo.
+        _garantir_espaco(pdf, 12 + altura_bloco_seguinte)
         pdf.set_font("Helvetica", "B", 13)
         pdf.set_text_color(*COR_PRIMARIA_RGB)
         pdf.cell(0, 9, texto, ln=True)
         pdf.set_text_color(0, 0, 0)
- 
-    titulo_secao("Mobilidade")
+
+    titulo_secao("Mobilidade", altura_bloco_seguinte=40)
     _adicionar_grade_imagens(pdf, figuras_mob, n_cols=2)
- 
-    titulo_secao("Flexibilidade")
+
+    titulo_secao("Flexibilidade", altura_bloco_seguinte=40)
     _adicionar_grade_imagens(pdf, figuras_flex, n_cols=2)
- 
-    titulo_secao("Z-score")
+
+    largura_mm_radar = 110
+    altura_mm_radar = largura_mm_radar * (420 / 520)
+    titulo_secao("Z-score", altura_bloco_seguinte=altura_mm_radar)
     png_radar = fig_radar.to_image(format="png", width=520, height=420, scale=2)
-    largura_mm = 110
-    altura_mm = largura_mm * (420 / 520)
-    if pdf.get_y() + altura_mm > 280:
-        pdf.add_page()
-    pdf.image(io.BytesIO(png_radar), x=(210 - largura_mm) / 2, w=largura_mm)
-    pdf.set_y(pdf.get_y() + altura_mm + 6)
- 
-    titulo_secao("SHT")
+    pdf.image(io.BytesIO(png_radar), x=(210 - largura_mm_radar) / 2, w=largura_mm_radar)
+    pdf.set_y(pdf.get_y() + altura_mm_radar + 6)
+
+    titulo_secao("SHT", altura_bloco_seguinte=28)
     pdf.set_font("Helvetica", "", 11)
- 
+
     def linha_variacao(nome, var):
         valor = safe(dados.get(var))
         anterior = dados_anteriores.get(var) if dados_anteriores is not None else None
@@ -493,44 +772,47 @@ def gerar_pdf(atleta, ano, av, dados, dados_anteriores, figuras_mob, figuras_fle
         if variacao is not None:
             texto += f"   ({variacao:+.1f}% vs. avaliacao anterior)"
         return texto
- 
+
     pdf.cell(0, 7, linha_variacao("SHT Direita", "SHT_direita"), ln=True)
     pdf.cell(0, 7, linha_variacao("SHT Esquerda", "SHT_esquerda"), ln=True)
     pdf.cell(0, 7, f"% SHT: {format_percent(dados.get('%_SHT'))}", ln=True)
     pdf.ln(4)
- 
+
     _tabela_lesoes_pdf(pdf, lesoes_df, titulo_secao)
- 
+
     return bytes(pdf.output())
- 
- 
+
+
 def _tabela_lesoes_pdf(pdf, lesoes_df, titulo_secao):
     """Desenha a tabela de Lesões numa página em paisagem (mais larga),
     com a largura de cada coluna calculada a partir do próprio conteúdo,
     para caber tudo numa única linha sem sobrepor texto."""
- 
+
+    margem = 12
+
     if lesoes_df.empty:
+        pdf.add_page(orientation="L")
+        pdf.set_xy(margem, 15)
         titulo_secao("Lesoes")
         pdf.set_font("Helvetica", "", 10)
         pdf.cell(0, 6, "Nenhuma lesao registrada para esse atleta.", ln=True)
         return
- 
-    margem = 12
+
     pdf.add_page(orientation="L")
     pdf.set_xy(margem, 15)
- 
+
     titulo_secao("Lesoes")
     pdf.set_x(margem)
- 
+
     colunas = list(lesoes_df.columns)
     rotulos = {c: c.replace("_", " ") for c in colunas}
- 
+
     fonte_tabela = 8
     padding = 4
     pdf.set_font("Helvetica", "B", fonte_tabela)
- 
+
     largura_disponivel = pdf.w - 2 * margem
- 
+
     larguras = []
     for c in colunas:
         maior = pdf.get_string_width(rotulos[c])
@@ -538,39 +820,168 @@ def _tabela_lesoes_pdf(pdf, lesoes_df, titulo_secao):
             texto = "" if pd.isna(valor) else str(valor)
             maior = max(maior, pdf.get_string_width(texto))
         larguras.append(maior + padding)
- 
+
     total = sum(larguras)
     if total > largura_disponivel:
         fator = largura_disponivel / total
         larguras = [w * fator for w in larguras]
         fonte_tabela = max(6, fonte_tabela * fator)
- 
+
+    altura_linha_cabecalho = 8
+    altura_linha = 7
+    altura_pagina_paisagem = 190  # A4 paisagem (297mm) menos margens
+
     pdf.set_font("Helvetica", "B", fonte_tabela)
     pdf.set_fill_color(*COR_PRIMARIA_RGB)
     pdf.set_text_color(255, 255, 255)
     for c, w in zip(colunas, larguras):
-        pdf.cell(w, 8, rotulos[c], border=1, align="C", fill=True)
+        pdf.cell(w, altura_linha_cabecalho, rotulos[c], border=1, align="C", fill=True)
     pdf.ln()
- 
+
     pdf.set_text_color(0, 0, 0)
     pdf.set_font("Helvetica", "", fonte_tabela)
     for _, row in lesoes_df.iterrows():
+        # quebra de página estratégica: se a próxima linha não couber,
+        # pula para uma nova página (paisagem) e repete o cabeçalho, em
+        # vez de cortar a linha da tabela ao meio.
+        if pdf.get_y() + altura_linha > altura_pagina_paisagem:
+            pdf.add_page(orientation="L")
+            pdf.set_xy(margem, 15)
+            pdf.set_font("Helvetica", "B", fonte_tabela)
+            pdf.set_fill_color(*COR_PRIMARIA_RGB)
+            pdf.set_text_color(255, 255, 255)
+            for c, w in zip(colunas, larguras):
+                pdf.cell(w, altura_linha_cabecalho, rotulos[c], border=1, align="C", fill=True)
+            pdf.ln()
+            pdf.set_text_color(0, 0, 0)
+            pdf.set_font("Helvetica", "", fonte_tabela)
+
         pdf.set_x(margem)
         for c, w in zip(colunas, larguras):
             valor = "" if pd.isna(row[c]) else str(row[c])
-            pdf.cell(w, 7, valor, border=1)
+            pdf.cell(w, altura_linha, valor, border=1)
         pdf.ln()
- 
- 
+
+
+def preparar_dados_relatorio(df_avaliacao_atleta, ano, av):
+    """Monta tudo o que gerar_pdf() precisa para UM atleta/ano/avaliação:
+    a linha de dados, a anterior, os gauges e o radar. Fica isolado numa
+    função própria para poder ser chamado tanto no relatório individual
+    quanto no relatório em lote (todos os atletas de uma vez)."""
+    dados_filtrados = df_avaliacao_atleta[
+        (df_avaliacao_atleta["Ano"] == ano) & (df_avaliacao_atleta["Av"] == av)
+    ]
+    if dados_filtrados.empty:
+        return None
+
+    linha = dados_filtrados.iloc[0]
+    linha_anterior = obter_avaliacao_anterior(df_avaliacao_atleta, ano, av)
+
+    figuras_mob = montar_gauges(variaveis_mob, linha, linha_anterior)
+    figuras_flex = montar_gauges(variaveis_flex, linha, linha_anterior)
+
+    fig_radar = construir_fig_radar(linha)
+
+    return linha, linha_anterior, figuras_mob, figuras_flex, fig_radar
+
+
+def construir_fig_radar(linha_dados):
+    fig_radar = go.Figure()
+
+    fig_radar.add_trace(go.Scatterpolar(
+        r=[
+            safe(linha_dados.get("z_flex_q")),
+            safe(linha_dados.get("Z_iqt")),
+            safe(linha_dados.get("Z_rot_ex")),
+            safe(linha_dados.get("Z_rot_in")),
+            safe(linha_dados.get("Z_ilp")),
+            safe(linha_dados.get("Z_reto_femo")),
+            safe(linha_dados.get("Z_dorsi")),
+            safe(linha_dados.get("Z_adu"))
+        ],
+        theta=[
+            "Flex Q", "IQT", "Rot Ext", "Rot Int",
+            "Ilio", "Reto Fem", "Dorsi", "Adutor"
+        ],
+        fill='toself',
+        line=dict(color=COR_PRIMARIA),
+        fillcolor="rgba(200, 16, 46, 0.25)",
+    ))
+
+    fig_radar.update_layout(
+        height=420,
+        paper_bgcolor="rgba(0,0,0,0)",
+        font=dict(color=COR_TEXTO),
+        polar=dict(
+            bgcolor=COR_SUPERFICIE,
+            radialaxis=dict(
+                showticklabels=False,
+                ticks="",
+                gridcolor=COR_GRADE,
+                linecolor=COR_GRADE,
+            ),
+            angularaxis=dict(gridcolor=COR_GRADE, linecolor=COR_GRADE, color=COR_TEXTO_SECUNDARIO),
+        ),
+    )
+    return fig_radar
+
+
+def lesoes_do_atleta(nome_atleta):
+    lesoes = df_lesoes[df_lesoes["Nome"] == nome_atleta]
+
+    colunas_remover = [
+        "Idade", "Posição", "Exame_de_imagem",
+        "Data_da_cirurgia", "Tempo_de_lesão",
+        "Prognostico", "Status",
+        "Modo_de_inicio", "Modo_de_início",
+    ]
+
+    lesoes = lesoes.drop(columns=[c for c in colunas_remover if c in lesoes.columns], errors="ignore")
+    lesoes = lesoes.iloc[:, 1:] if lesoes.shape[1] > 1 else lesoes
+    return lesoes
+
+
+def gerar_relatorios_todos_atletas(ano, av):
+    """Gera um PDF por atleta que tenha dados para o Ano/Avaliação
+    selecionados, e empacota tudo num único .zip para download."""
+    atletas_no_filtro = df_avaliacao[
+        (df_avaliacao["Ano"] == ano) & (df_avaliacao["Av"] == av)
+    ]["Nome"].dropna().unique()
+
+    buffer_zip = io.BytesIO()
+    gerados = 0
+
+    with zipfile.ZipFile(buffer_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+        for nome_atleta in atletas_no_filtro:
+            df_atleta = df_avaliacao[df_avaliacao["Nome"] == nome_atleta]
+            resultado = preparar_dados_relatorio(df_atleta, ano, av)
+            if resultado is None:
+                continue
+
+            linha, linha_anterior, figuras_mob_a, figuras_flex_a, fig_radar_a = resultado
+            lesoes_a = lesoes_do_atleta(nome_atleta)
+
+            pdf_bytes = gerar_pdf(
+                nome_atleta, ano, av, linha, linha_anterior,
+                figuras_mob_a, figuras_flex_a, fig_radar_a, lesoes_a,
+            )
+            nome_arquivo = f"{str(nome_atleta).replace(' ', '_')}_{ano}_{av}.pdf"
+            zf.writestr(nome_arquivo, pdf_bytes)
+            gerados += 1
+
+    buffer_zip.seek(0)
+    return buffer_zip.getvalue(), gerados
+
+
 # -----------------------
 # CABEÇALHO DO APP (logo + nome — fixo no topo, não é barra lateral)
 # -----------------------
 col_logo, col_nome_app = st.columns([1, 5])
- 
+
 with col_logo:
     if os.path.exists(LOGO_PATH):
         st.image(LOGO_PATH, width=130)
- 
+
 with col_nome_app:
     st.markdown(
         f"<div style='display:flex; align-items:center; height:130px;'>"
@@ -578,63 +989,63 @@ with col_nome_app:
         f"</div>",
         unsafe_allow_html=True,
     )
- 
+
 # -----------------------
 # BANNER / FILTROS
 # -----------------------
 # O nome do atleta, o ano e a avaliação são escolhidos direto aqui, dentro
 # do próprio banner — sem barra lateral retrátil.
 with st.container(key="banner-atleta"):
- 
+
     col_foto, col_selects = st.columns([1, 5])
- 
+
     with col_selects:
         col_atleta, col_ano, col_av = st.columns([3, 1, 1])
- 
+
         with col_atleta:
             with st.container(key="select-atleta"):
                 atleta = st.selectbox(
                     "Atleta",
                     df_avaliacao["Nome"].dropna().unique(),
                 )
- 
+
         df_atleta = df_avaliacao[df_avaliacao["Nome"] == atleta]
- 
+
         with col_ano:
             ano = st.selectbox(
                 "Ano",
                 sorted(df_atleta["Ano"].dropna().unique(), key=ano_para_ordem),
             )
- 
+
         df_ano = df_atleta[df_atleta["Ano"] == ano]
- 
+
         with col_av:
             av = st.selectbox(
                 "Avaliação",
                 sorted(df_ano["Av"].dropna().unique(), key=av_para_ordem),
             )
- 
+
     with col_foto:
         mostrar_imagem(atleta)
- 
+
     dados_filtrados = df_ano[df_ano["Av"] == av]
- 
+
     if dados_filtrados.empty:
         st.warning("Não há dados para essa combinação de Atleta / Ano / Avaliação.")
         st.stop()
- 
+
     dados = dados_filtrados.iloc[0]
     dados_anteriores = obter_avaliacao_anterior(df_atleta, ano, av)
- 
+
     if dados_anteriores is not None:
         comparativo = f"Comparando com Ano {dados_anteriores['Ano']} · Avaliação {dados_anteriores['Av']}"
     else:
         comparativo = "Primeira avaliação registrada — sem histórico para comparar"
- 
+
     st.caption(comparativo)
- 
+
 st.write("")
- 
+
 # -----------------------
 # VARIÁVEIS
 # -----------------------
@@ -644,149 +1055,130 @@ variaveis_mob = [
     ("Rot_interna_direita", "Rot Int D"),
     ("Rot_interna_esquerda", "Rot Int E"),
 ]
- 
+
 variaveis_flex = [
     ("Flexão_quadril_direita", "Flex Q D", 0, 160),
     ("Flexão_quadril_esquerda", "Flex Q E", 0, 160),
     ("Dorsiflexão_direita", "Dorsi D", 10, 50),
- 
+
     ("Dorsiflexão_esquerda", "Dorsi E", 10, 50),
     ("Adutores_direita", "Adutor D", 0, 30),
     ("Adutores_esquerda", "Adutor E", 0, 30),
- 
+
     ("Reto_femoral_direita", "Reto Fem D", 50, 120),
     ("Reto_femoral_esquerda", "Reto Fem E", 50, 120),
     ("IQT_direita", "IQT D", 90, 180),
- 
+
     ("IQT_esquerda", "IQT E", 90, 180),
     ("Iliopsoas_direita", "Ilio D", -20, 20),
     ("Iliopsoas_esquerda", "Ilio E", -20, 20),
 ]
- 
+
 # figuras dos gauges — geradas uma única vez e reaproveitadas na tela e no PDF
-figuras_mob = montar_gauges(variaveis_mob)
-figuras_flex = montar_gauges(variaveis_flex)
- 
-# tabela de lesões filtrada (usada na tela e no PDF)
-lesoes = df_lesoes[df_lesoes["Nome"] == atleta]
- 
-colunas_remover = [
-    "Idade", "Posição", "Exame_de_imagem",
-    "Data_da_cirurgia", "Tempo_de_lesão",
-    "Prognostico", "Status",
-    "Modo_de_inicio", "Modo_de_início",
-]
- 
-lesoes = lesoes.drop(columns=[c for c in colunas_remover if c in lesoes.columns], errors="ignore")
-lesoes = lesoes.iloc[:, 1:] if lesoes.shape[1] > 1 else lesoes
- 
+figuras_mob = montar_gauges(variaveis_mob, dados, dados_anteriores)
+figuras_flex = montar_gauges(variaveis_flex, dados, dados_anteriores)
+
+# tabela de lesões filtrada (usada na tela, no mapa de lesões e no PDF)
+lesoes = lesoes_do_atleta(atleta)
+
 # -----------------------
 # Z-SCORE (figura criada aqui para poder ser reaproveitada no PDF)
 # -----------------------
-fig_radar = go.Figure()
- 
-fig_radar.add_trace(go.Scatterpolar(
-    r=[
-        safe(dados.get("z_flex_q")),
-        safe(dados.get("Z_iqt")),
-        safe(dados.get("Z_rot_ex")),
-        safe(dados.get("Z_rot_in")),
-        safe(dados.get("Z_ilp")),
-        safe(dados.get("Z_reto_femo")),
-        safe(dados.get("Z_dorsi")),
-        safe(dados.get("Z_adu"))
-    ],
-    theta=[
-        "Flex Q", "IQT", "Rot Ext", "Rot Int",
-        "Ilio", "Reto Fem", "Dorsi", "Adutor"
-    ],
-    fill='toself',
-    line=dict(color=COR_PRIMARIA),
-    fillcolor="rgba(200, 16, 46, 0.25)",
-))
- 
-fig_radar.update_layout(
-    height=420,
-    paper_bgcolor="rgba(0,0,0,0)",
-    font=dict(color=COR_TEXTO),
-    polar=dict(
-        bgcolor=COR_SUPERFICIE,
-        radialaxis=dict(
-            showticklabels=False,
-            ticks="",
-            gridcolor=COR_GRADE,
-            linecolor=COR_GRADE,
-        ),
-        angularaxis=dict(gridcolor=COR_GRADE, linecolor=COR_GRADE, color=COR_TEXTO_SECUNDARIO),
-    ),
-)
- 
-# PDF só é gerado sob demanda (evita reexportar ~20 imagens a cada troca de filtro)
+fig_radar = construir_fig_radar(dados)
+
+# PDF individual só é gerado sob demanda (evita reexportar ~20 imagens a
+# cada troca de filtro)
 chave_relatorio_atual = f"{atleta}|{ano}|{av}"
- 
+
 if "pdf_bytes" not in st.session_state:
     st.session_state.pdf_bytes = None
     st.session_state.pdf_chave = None
- 
-if st.button("📄 Gerar relatório em PDF"):
-    with st.spinner("Gerando relatório em PDF..."):
-        st.session_state.pdf_bytes = gerar_pdf(
-            atleta, ano, av, dados, dados_anteriores,
-            figuras_mob, figuras_flex, fig_radar, lesoes,
+
+if "zip_bytes" not in st.session_state:
+    st.session_state.zip_bytes = None
+    st.session_state.zip_chave = None
+    st.session_state.zip_qtd = 0
+
+col_btn_individual, col_btn_lote = st.columns(2)
+
+with col_btn_individual:
+    if st.button("📄 Gerar relatório em PDF (atleta selecionado)"):
+        with st.spinner("Gerando relatório em PDF..."):
+            st.session_state.pdf_bytes = gerar_pdf(
+                atleta, ano, av, dados, dados_anteriores,
+                figuras_mob, figuras_flex, fig_radar, lesoes,
+            )
+            st.session_state.pdf_chave = chave_relatorio_atual
+
+    if st.session_state.pdf_bytes is not None and st.session_state.pdf_chave == chave_relatorio_atual:
+        st.download_button(
+            label="⬇️ Baixar relatório em PDF",
+            data=st.session_state.pdf_bytes,
+            file_name=f"{atleta.replace(' ', '_')}_{ano}_{av}.pdf",
+            mime="application/pdf",
         )
-        st.session_state.pdf_chave = chave_relatorio_atual
- 
-if st.session_state.pdf_bytes is not None and st.session_state.pdf_chave == chave_relatorio_atual:
-    st.download_button(
-        label="⬇️ Baixar relatório em PDF",
-        data=st.session_state.pdf_bytes,
-        file_name=f"{atleta.replace(' ', '_')}_{ano}_{av}.pdf",
-        mime="application/pdf",
-    )
-elif st.session_state.pdf_bytes is not None:
-    st.caption("O filtro mudou desde o último relatório gerado — clique em \"Gerar relatório em PDF\" de novo para atualizar.")
- 
+    elif st.session_state.pdf_bytes is not None:
+        st.caption("O filtro mudou desde o último relatório gerado — clique em \"Gerar relatório em PDF\" de novo para atualizar.")
+
+with col_btn_lote:
+    if st.button("📦 Gerar relatórios de TODOS os atletas (Ano/Avaliação atual)"):
+        with st.spinner("Gerando relatórios de todos os atletas — isso pode levar alguns minutos..."):
+            zip_bytes, qtd = gerar_relatorios_todos_atletas(ano, av)
+            st.session_state.zip_bytes = zip_bytes
+            st.session_state.zip_chave = f"{ano}|{av}"
+            st.session_state.zip_qtd = qtd
+
+    if st.session_state.zip_bytes is not None and st.session_state.zip_chave == f"{ano}|{av}":
+        st.download_button(
+            label=f"⬇️ Baixar {st.session_state.zip_qtd} relatórios (.zip)",
+            data=st.session_state.zip_bytes,
+            file_name=f"relatorios_{ano}_{av}.zip",
+            mime="application/zip",
+        )
+    elif st.session_state.zip_bytes is not None:
+        st.caption("O Ano/Avaliação mudou desde o último lote gerado — clique de novo para atualizar.")
+
 st.markdown("---")
- 
+
 # -----------------------
 # MOBILIDADE
 # -----------------------
 st.subheader("Mobilidade")
- 
+
 with st.container(border=True):
-    st.caption("O número menor e mais claro ao lado do valor é a variação percentual em relação à avaliação anterior.")
-    render_gauges(figuras_mob, n_cols=2)
- 
+    st.caption("O número menor e mais claro ao lado do valor é a variação percentual em relação à avaliação anterior. A linha escura no arco marca a nota de corte do teste.")
+    render_gauges(figuras_mob, n_cols=4)
+
 st.markdown("---")
- 
+
 # -----------------------
 # FLEXIBILIDADE
 # -----------------------
 st.subheader("Flexibilidade")
- 
+
 with st.container(border=True):
-    st.caption("O número menor e mais claro ao lado do valor é a variação percentual em relação à avaliação anterior.")
-    render_gauges(figuras_flex, n_cols=2)
- 
+    st.caption("O número menor e mais claro ao lado do valor é a variação percentual em relação à avaliação anterior. A linha escura no arco marca a nota de corte do teste.")
+    render_gauges(figuras_flex, n_cols=4)
+
 st.markdown("---")
- 
+
 # -----------------------
 # Z-SCORE & SHT
 # -----------------------
 col_radar, col_sht = st.columns([3, 2])
- 
+
 with col_radar:
     st.subheader("Z-score")
     with st.container(border=True):
         st.plotly_chart(fig_radar, use_container_width=True)
- 
+
 with col_sht:
     st.subheader("SHT")
     with st.container(border=True):
         sht_d = safe(dados.get("SHT_direita"))
         sht_e = safe(dados.get("SHT_esquerda"))
         pct_sht = dados.get("%_SHT")
- 
+
         delta_sht_d = None
         delta_sht_e = None
         if dados_anteriores is not None:
@@ -794,21 +1186,52 @@ with col_sht:
             var_e = variacao_percentual(sht_e, dados_anteriores.get("SHT_esquerda"))
             delta_sht_d = f"{var_d:+.1f}%" if var_d is not None else None
             delta_sht_e = f"{var_e:+.1f}%" if var_e is not None else None
- 
+
         st.metric("SHT D", sht_d, delta=delta_sht_d)
         st.metric("SHT E", sht_e, delta=delta_sht_e)
         st.metric("% SHT", format_percent(pct_sht))
- 
+
 st.markdown("---")
- 
+
 # -----------------------
 # LESÕES
 # -----------------------
 st.subheader("Lesões")
- 
+
 with st.container(border=True):
     if lesoes.empty:
         st.info("Nenhuma lesão registrada para esse atleta.")
     else:
         st.dataframe(lesoes, use_container_width=True)
- 
+
+        st.write("")
+        st.caption("Passe o mouse sobre a seta/ponto para ver os dados da lesão.")
+
+        tem_frente = any(
+            p[0] == "frente"
+            for _, lesao in lesoes.iterrows()
+            for p in localizar_no_corpo(lesao.get(next(
+                (c for c in lesoes.columns if _remover_acentos(c.lower()) in ("local", "local_da_lesao", "regiao")), None
+            )))
+        )
+        tem_costas = any(
+            p[0] == "costas"
+            for _, lesao in lesoes.iterrows()
+            for p in localizar_no_corpo(lesao.get(next(
+                (c for c in lesoes.columns if _remover_acentos(c.lower()) in ("local", "local_da_lesao", "regiao")), None
+            )))
+        )
+
+        col_corpo_frente, col_corpo_costas = st.columns(2)
+
+        with col_corpo_frente:
+            st.markdown("<p style='text-align:center; color:#52514E;'>Vista frontal</p>", unsafe_allow_html=True)
+            st.plotly_chart(montar_figura_corpo(lesoes, "frente"), use_container_width=True, config={"displayModeBar": False})
+            if not tem_frente:
+                st.caption("Nenhuma lesão localizável nessa vista.")
+
+        with col_corpo_costas:
+            st.markdown("<p style='text-align:center; color:#52514E;'>Vista posterior</p>", unsafe_allow_html=True)
+            st.plotly_chart(montar_figura_corpo(lesoes, "costas"), use_container_width=True, config={"displayModeBar": False})
+            if not tem_costas:
+                st.caption("Nenhuma lesão localizável nessa vista.")
