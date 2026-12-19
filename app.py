@@ -719,7 +719,6 @@ def montar_figura_corpo(lesoes_df, view):
     # EIXO_X_RANGE existe — ela reserva espaço de sobra nas laterais só
     # pra essas caixas, fora da área ocupada pela imagem do corpo).
     x_coluna = CORPO_X_RANGE[1] + 0.5
-    y_topo = CORPO_Y_RANGE[1] - 0.2
     gap = 0.35
     altura_linha = 0.42
 
@@ -727,14 +726,24 @@ def montar_figura_corpo(lesoes_df, view):
     coluna_direita = sorted([i for i in itens if i["x_ponta"] > 0], key=lambda i: -i["y_ponta"])
 
     def _empilhar(coluna, x_origem, xanchor):
-        y_cursor = y_topo
+        # cada caixa tenta nascer na MESMA altura do seu próprio ponto (só
+        # um pouco acima dele) — isso mantém a linha curta e evita que ela
+        # cruze com a linha de uma lesão do outro lado do corpo. Só quando
+        # isso bateria na caixa anterior (de cima pra baixo, na mesma
+        # coluna) é que a caixa é empurrada pra baixo, o mínimo necessário.
+        teto_disponivel = None
         for item in coluna:
             n_linhas_total = item["texto"].count("<br>") + 1
             altura = altura_linha * n_linhas_total + 0.25
+
+            y_desejado = min(item["y_ponta"] + 0.9, CORPO_Y_RANGE[1] - 0.2)
+            if teto_disponivel is not None:
+                y_desejado = min(y_desejado, teto_disponivel - gap - altura / 2)
+
             item["x_origem"] = x_origem
-            item["y_origem"] = max(y_cursor - altura / 2, CORPO_Y_RANGE[0] + 0.2)
+            item["y_origem"] = max(y_desejado, CORPO_Y_RANGE[0] + 0.2)
             item["xanchor"] = xanchor
-            y_cursor -= altura + gap
+            teto_disponivel = item["y_origem"] - altura / 2
 
     _empilhar(coluna_esquerda, -x_coluna, "right")
     _empilhar(coluna_direita, x_coluna, "left")
