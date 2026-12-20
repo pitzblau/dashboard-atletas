@@ -999,7 +999,7 @@ def _adicionar_grade_imagens(pdf, figuras, largura_px=560, altura_px=340, escala
 
         # a imagem usa só uma FRAÇÃO da largura de um gauge — bem menor,
         # só como referência visual do teste, não do mesmo tamanho.
-        fracao_imagem = 0.35
+        fracao_imagem = 0.55
 
         if tem_ilustracao:
             largura_gauge = (largura_util_interna - gap * 2) / (2 + fracao_imagem)
