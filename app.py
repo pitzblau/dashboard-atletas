@@ -27,6 +27,20 @@ COR_SUPERFICIE = "#FCFCFB"     # fundo dos gráficos
 COR_OK = "#6E8B5A"             # verde-oliva discreto — dentro do parâmetro
 COR_FORA = "#C8102E"           # fora do parâmetro (mesmo vermelho da marca, sem azul)
 
+def _hex_para_rgb(cor_hex):
+    """'#C8102E' -> (200, 16, 46) — usado para passar cor pro fpdf, que não
+    aceita hexadecimal."""
+    cor_hex = cor_hex.lstrip("#")
+    return tuple(int(cor_hex[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _hex_para_rgba(cor_hex, alpha):
+    """'#C8102E', 0.9 -> 'rgba(200,16,46,0.9)' — usado nas caixas de
+    anotação do Plotly, que aceitam rgba mas não hexadecimal direto."""
+    r, g, b = _hex_para_rgb(cor_hex)
+    return f"rgba({r},{g},{b},{alpha})"
+
+
 NOME_APP = "Sport Club Internacional: Avaliação Fisioterapêutica"
 LOGO_PATH = "assets/escudo.png"
 CORPO_FRENTE_PATH = "assets/corpo_frente.png"
@@ -77,8 +91,42 @@ check_login()
 
 st.set_page_config(layout="wide", page_title=NOME_APP, page_icon="🔴")
 
-# CSS leve só para espaçamento dos cartões (não depende de estrutura interna
-# do Streamlit, então não quebra em atualizações de versão).
+# -----------------------
+# MODO ESCURO
+# -----------------------
+# Troca as cores globais (usadas tanto na tela quanto nos gráficos Plotly e
+# no PDF) por uma paleta escura, e ajusta o CSS do próprio Streamlit (fundo,
+# texto, cartões) — tudo controlado por essa única opção, marcada no topo
+# da página.
+col_espaco_topo, col_modo_escuro = st.columns([8, 1])
+with col_modo_escuro:
+    modo_escuro = st.checkbox(
+        "🌙 Modo escuro",
+        value=st.session_state.get("modo_escuro", False),
+        key="modo_escuro",
+    )
+
+if modo_escuro:
+    COR_PRIMARIA = "#FF5C7A"
+    COR_PRIMARIA_RGB = (255, 92, 122)
+    COR_TEXTO = "#F2F2F0"
+    COR_TEXTO_SECUNDARIO = "#C9C8C3"
+    COR_MUTED = "#9B9A95"
+    COR_GRADE = "#3A3A38"
+    COR_EIXO = "#4A4A47"
+    COR_SUPERFICIE = "#242422"
+    COR_FORA = COR_PRIMARIA
+    cor_fundo_pagina = "#121212"
+    cor_fundo_cartao = "#1C1C1A"
+    cor_borda_cartao = "#3A3A38"
+else:
+    cor_fundo_pagina = "#FFFFFF"
+    cor_fundo_cartao = "#FFFFFF"
+    cor_borda_cartao = "#E1E0D9"
+
+# CSS leve só para espaçamento dos cartões e, no modo escuro, pra recolorir
+# o fundo/texto do próprio Streamlit (não depende de estrutura interna do
+# Streamlit além dos seletores data-testid, que são estáveis entre versões).
 st.markdown(
     f"""
     <style>
@@ -104,6 +152,25 @@ st.markdown(
         .st-key-select-atleta div[data-baseweb="select"] {{
             font-size: 1.15rem;
             font-weight: 700;
+        }}
+
+        /* Modo escuro: recolore o fundo da página, os cartões/caixas com
+           borda, o texto e os campos de seleção. */
+        .stApp {{
+            background-color: {cor_fundo_pagina};
+        }}
+        .stApp, .stApp p, .stApp span, .stApp label, .stApp h1,
+        .stApp h2, .stApp h3, .stApp h4, .stMarkdown, .stCaption {{
+            color: {COR_TEXTO};
+        }}
+        div[data-testid="stVerticalBlockBorderWrapper"] {{
+            background-color: {cor_fundo_cartao};
+            border-color: {cor_borda_cartao} !important;
+        }}
+        div[data-baseweb="select"] > div, .stTextInput input {{
+            background-color: {cor_fundo_cartao};
+            color: {COR_TEXTO};
+            border-color: {cor_borda_cartao};
         }}
     </style>
     """,
@@ -457,30 +524,33 @@ def montar_gauges(variaveis, dados_linha, dados_anteriores_linha):
     return figuras
 
 
-def render_gauges(figuras, n_cols=None):
-    """Desenha os gauges em pares (direita/esquerda de um mesmo teste) —
-    quando existe uma imagem ilustrativa cadastrada em ILUSTRACOES_TESTE
-    pra esse teste, ela aparece numa coluna ao lado do par; senão, mostra
-    só os dois gauges, como antes."""
+def render_gauges(figuras):
+    """Desenha os gauges em pares (direita/esquerda de um mesmo teste): o
+    nome do teste como título, a imagem ilustrativa pequena em cima (quando
+    cadastrada em ILUSTRACOES_TESTE) e os dois gauges (D/E) lado a lado
+    embaixo — cada um desses três elementos com sua própria borda."""
     for i in range(0, len(figuras), 2):
         par = figuras[i:i + 2]
         var_base = _nome_base_teste(par[0][0])
+        nome_teste = re.sub(r"\s+[DE]$", "", par[0][1])  # "Dorsi D" -> "Dorsi"
         ilustracao = ILUSTRACOES_TESTE.get(var_base)
 
-        if ilustracao and os.path.exists(ilustracao):
-            # a ilustração fica numa coluna mais estreita que a dos gauges
-            # (ela é alta/estreita; o gauge é baixo/largo — em colunas
-            # iguais ela ficaria desproporcionalmente grande).
-            col_img, col_d, col_e = st.columns([0.8, 1, 1])
-            with col_img:
-                st.image(ilustracao, use_container_width=True)
-            colunas_gauges = [col_d, col_e]
-        else:
-            colunas_gauges = st.columns(len(par))
+        st.markdown(f"**{nome_teste}**")
 
-        for col, (_, nome, fig) in zip(colunas_gauges, par):
+        if ilustracao and os.path.exists(ilustracao):
+            # imagem pequena (do tamanho de um gauge), centralizada acima
+            # dos dois gauges — só pra situar visualmente o teste, não pra
+            # dominar o espaço.
+            _, col_img, _ = st.columns([1, 1, 1])
+            with col_img:
+                with st.container(border=True):
+                    st.image(ilustracao, use_container_width=True)
+
+        col_d, col_e = st.columns(2)
+        for col, (_, nome, fig) in zip((col_d, col_e), par):
             with col:
-                st.plotly_chart(fig, use_container_width=True)
+                with st.container(border=True):
+                    st.plotly_chart(fig, use_container_width=True)
 
 
 def obter_avaliacao_anterior(df_atleta, ano, av):
@@ -854,7 +924,9 @@ def montar_figura_corpo(lesoes_df, view):
             showarrow=True, arrowhead=0, arrowwidth=1.6, arrowcolor=COR_PRIMARIA,
             text=item["texto"], align="left",
             font=dict(size=12, color=COR_TEXTO),
-            bgcolor="rgba(255,255,255,0.96)", bordercolor=COR_PRIMARIA, borderwidth=1.3,
+            # fundo da caixa acompanha o tema (claro/escuro) — hardcoded
+            # branco faria o texto claro do modo escuro ficar ilegível.
+            bgcolor=_hex_para_rgba(COR_SUPERFICIE, 0.96), bordercolor=COR_PRIMARIA, borderwidth=1.3,
             borderpad=6,
             xanchor=item["xanchor"],
         ))
@@ -940,64 +1012,107 @@ def _garantir_espaco(pdf, altura_necessaria, margem_topo=15):
         pdf.set_y(margem_topo)
 
 
-def _adicionar_grade_imagens(pdf, figuras, largura_px=560, altura_px=340, escala=2):
-    """Desenha os gauges em pares (direita/esquerda de um mesmo teste), uma
-    linha por teste — igual à tela: quando há uma imagem ilustrativa
-    cadastrada em ILUSTRACOES_TESTE pra esse teste, ela entra numa terceira
-    coluna ao lado dos dois gauges; senão, a linha fica só com os dois."""
-    margem = 12
-    gap = 6
-    largura_util = 210 - 2 * margem
+def _fig_gauge_para_pdf(fig):
+    """Devolve uma CÓPIA do gauge com a paleta sempre CLARA — o PDF é
+    sempre impresso em página branca, então o texto do gráfico precisa
+    ficar sempre escuro ali, não importa se o modo escuro está ativo na
+    tela no momento em que o relatório é gerado. Mexe só na cópia; a
+    figura original (reaproveitada na tela) não é alterada."""
+    # (copy.deepcopy quebra a figura do Plotly — o preenchimento da barra
+    # some ao exportar a cópia. Reconstruir via to_dict()/Figure() clona
+    # certinho, sem esse bug.)
+    fig_clara = go.Figure(fig.to_dict())
+    fig_clara.update_layout(font_color="#0B0B0B")
 
-    proporcao_gauge = altura_px / largura_px  # altura/largura de UM gauge
+    for trace in fig_clara.data:
+        if trace.type != "indicator":
+            continue
+
+        # Gauges do tipo "faixa" têm um SEGUNDO Indicator sobreposto,
+        # totalmente transparente, só pra desenhar a segunda linha de
+        # corte (ver gauge()) — ele não pode ganhar fundo opaco, senão
+        # cobre o gauge principal por baixo dele inteiro.
+        eh_overlay_transparente = trace.gauge and trace.gauge.bgcolor == "rgba(0,0,0,0)"
+
+        if trace.number:
+            trace.number.font.color = "#0B0B0B"
+        if trace.title:
+            trace.title.font.color = "#52514E"
+        if trace.delta:
+            trace.delta.font.color = "#898781"
+        if trace.gauge and not eh_overlay_transparente:
+            trace.gauge.bgcolor = "#FCFCFB"
+            trace.gauge.bordercolor = "#C3C2B7"
+            if trace.gauge.axis:
+                trace.gauge.axis.tickcolor = "#C3C2B7"
+                if trace.gauge.axis.tickfont:
+                    trace.gauge.axis.tickfont.color = "#898781"
+        if trace.gauge and trace.gauge.threshold and trace.gauge.threshold.line:
+            trace.gauge.threshold.line.color = "#0B0B0B"
+
+    return fig_clara
+
+
+def _adicionar_grade_imagens(pdf, figuras, largura_px=560, altura_px=340, escala=2):
+    """Desenha os gauges em pares (direita/esquerda de um mesmo teste), um
+    bloco por teste — igual à tela: nome do teste, imagem ilustrativa
+    pequena centralizada em cima (quando cadastrada em ILUSTRACOES_TESTE) e
+    os dois gauges lado a lado embaixo, cada elemento com sua própria
+    borda."""
+    margem = 12
+    gap = 5
+    largura_util = 210 - 2 * margem
+    cor_borda = (225, 224, 217)  # sempre neutra/clara, independente do tema
+
+    largura_mm_gauge = (largura_util - gap) / 2
+    altura_mm_gauge = largura_mm_gauge * (altura_px / largura_px)
 
     for i in range(0, len(figuras), 2):
         par = figuras[i:i + 2]
         var_base = _nome_base_teste(par[0][0])
+        nome_teste = re.sub(r"\s+[DE]$", "", par[0][1])
         ilustracao = ILUSTRACOES_TESTE.get(var_base)
         tem_ilustracao = bool(ilustracao and os.path.exists(ilustracao))
 
-        largura_ilustracao = 0
+        altura_titulo = 6
+        largura_ilustracao_mm = 0
+        altura_ilustracao_mm = 0
         if tem_ilustracao:
             with Image.open(ilustracao) as img_ref:
-                proporcao_ilustracao = img_ref.height / img_ref.width  # altura/largura
+                proporcao_ilustracao = img_ref.height / img_ref.width
+            # pequena: do tamanho de um gauge, não da linha inteira.
+            largura_ilustracao_mm = largura_mm_gauge * 0.6
+            altura_ilustracao_mm = largura_ilustracao_mm * proporcao_ilustracao
 
-            # A ilustração tem uma proporção bem diferente da dos gauges
-            # (ela é alta/estreita; o gauge é baixo/largo). Se ela ocupasse
-            # uma coluna do mesmo tamanho que a dos gauges, ficaria bem
-            # mais alta que eles, sobrando um vão de página enorme do lado
-            # (foi o que aconteceu numa primeira tentativa). Em vez disso,
-            # calculamos a largura da coluna da ilustração que faz a ALTURA
-            # dela bater com a altura que os gauges já vão ter, pros três
-            # ficarem visualmente alinhados na mesma linha.
-            largura_ilustracao = (proporcao_gauge * (largura_util - 2 * gap)) / (2 * proporcao_ilustracao + proporcao_gauge)
-            # limites de bom senso, pra nunca ficar minúscula nem gigante
-            largura_ilustracao = max(0.15 * largura_util, min(largura_ilustracao, 0.42 * largura_util))
+        altura_bloco_ilustracao = altura_ilustracao_mm + 3 if tem_ilustracao else 0
+        altura_total = altura_titulo + altura_bloco_ilustracao + altura_mm_gauge + 6
 
-        largura_mm_gauge = (largura_util - largura_ilustracao - (2 * gap if tem_ilustracao else gap)) / 2
-        altura_mm = largura_mm_gauge * proporcao_gauge
-
-        altura_linha = altura_mm
-        if tem_ilustracao:
-            altura_ilustracao_mm = largura_ilustracao * proporcao_ilustracao
-            altura_linha = max(altura_linha, altura_ilustracao_mm)
-
-        _garantir_espaco(pdf, altura_linha)
+        _garantir_espaco(pdf, altura_total)
         y = pdf.get_y()
-        x = margem
 
+        pdf.set_xy(margem, y)
+        pdf.set_font("Helvetica", "B", 10)
+        pdf.set_text_color(20, 20, 20)
+        pdf.cell(largura_util, altura_titulo, nome_teste, ln=True)
+        pdf.set_text_color(0, 0, 0)
+
+        y_ilustracao = y + altura_titulo
         if tem_ilustracao:
-            pdf.image(ilustracao, x=x, y=y, w=largura_ilustracao)
-            x += largura_ilustracao + gap
+            x_ilustracao = margem + (largura_util - largura_ilustracao_mm) / 2
+            pdf.image(ilustracao, x=x_ilustracao, y=y_ilustracao, w=largura_ilustracao_mm)
+            pdf.set_draw_color(*cor_borda)
+            pdf.rect(x_ilustracao, y_ilustracao, largura_ilustracao_mm, altura_ilustracao_mm)
 
+        y_gauges = y_ilustracao + altura_bloco_ilustracao
+        x = margem
         for _, _, fig in par:
-            png = fig.to_image(format="png", width=largura_px, height=altura_px, scale=escala)
-            pdf.image(io.BytesIO(png), x=x, y=y, w=largura_mm_gauge)
+            png = _fig_gauge_para_pdf(fig).to_image(format="png", width=largura_px, height=altura_px, scale=escala)
+            pdf.image(io.BytesIO(png), x=x, y=y_gauges, w=largura_mm_gauge)
+            pdf.set_draw_color(*cor_borda)
+            pdf.rect(x, y_gauges, largura_mm_gauge, altura_mm_gauge)
             x += largura_mm_gauge + gap
 
-        pdf.set_y(y + altura_linha)
-
-    pdf.set_y(pdf.get_y() + 4)
+        pdf.set_y(y + altura_total)
 
 
 def _baixar_imagem_bytes(url, timeout=6):
