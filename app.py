@@ -514,11 +514,11 @@ def render_gauges(figuras):
             st.markdown(f"**{nome_teste}**")
 
             if tem_ilustracao:
-                # a coluna da imagem acompanha a largura dela mesma (igual
-                # ao PDF: ~85% da largura de um gauge) e a imagem usa TODA
-                # a largura do container da coluna, pra escalar junto com
-                # a tela em vez de ficar travada num tamanho fixo.
-                col_img, col_d, col_e = st.columns([0.85, 1, 1])
+                # a coluna da imagem é mais estreita que as dos gauges, e a
+                # imagem usa toda a largura do container da coluna (escala
+                # junto com a tela, em vez de ficar travada num tamanho
+                # fixo em pixels).
+                col_img, col_d, col_e = st.columns([0.45, 1, 1])
                 with col_img:
                     st.image(ilustracao, use_container_width=True)
                 colunas_gauges = [col_d, col_e]
