@@ -202,6 +202,15 @@ def format_percent(v):
     return f"{v:.1f}%"
 
 
+def _formatar_numero(v):
+    """Formata um número pra exibição curta: sem casas decimais quando é
+    inteiro (ex.: 38), com 1 casa quando não é (ex.: 37.5)."""
+    v = safe(v)
+    if v == int(v):
+        return f"{int(v)}"
+    return f"{v:.1f}"
+
+
 MESES_PT = {
     "janeiro": 1, "fevereiro": 2, "marco": 3, "abril": 4, "maio": 5, "junho": 6,
     "julho": 7, "agosto": 8, "setembro": 9, "outubro": 10, "novembro": 11, "dezembro": 12,
@@ -413,18 +422,22 @@ def gauge(valor, titulo, min_val=0, max_val=100, valor_anterior=None, var=None, 
             }
 
     variacao = variacao_percentual(val, valor_anterior)
-    if variacao is not None:
-        indicator_kwargs['mode'] = "gauge+number+delta"
-        indicator_kwargs['delta'] = {
-            'reference': safe(valor_anterior),
-            'relative': True,
-            'valueformat': '.1%',
-            'increasing': {'color': COR_MUTED},
-            'decreasing': {'color': COR_MUTED},
-            'font': {'size': 12},
-        }
 
     fig = go.Figure(go.Indicator(**indicator_kwargs))
+
+    if variacao is not None:
+        # Em vez do delta nativo do Plotly (que só mostra o percentual),
+        # mostramos o valor da avaliação anterior e, entre parênteses, a
+        # variação percentual — ex.: "36 (+5.3%)".
+        texto_comparacao = f"{_formatar_numero(valor_anterior)} ({variacao:+.1f}%)"
+        fig.add_annotation(
+            x=0.5, y=-0.08,
+            xref="paper", yref="paper",
+            xanchor="center", yanchor="middle",
+            text=texto_comparacao,
+            showarrow=False,
+            font={'size': 11, 'color': COR_MUTED},
+        )
 
     if corte is not None and corte["tipo"] == "faixa":
         # segundo Indicator sobreposto (mesmo domínio exato do primeiro),
@@ -452,7 +465,7 @@ def gauge(valor, titulo, min_val=0, max_val=100, valor_anterior=None, var=None, 
     # mantendo o número e o rótulo legíveis.
     fig.update_layout(
         height=altura,
-        margin=dict(l=20, r=20, t=38, b=28),
+        margin=dict(l=20, r=20, t=38, b=36),
         paper_bgcolor="rgba(0,0,0,0)",
         font=dict(color=COR_TEXTO),
     )
@@ -1476,7 +1489,7 @@ st.markdown("---")
 st.subheader("Mobilidade")
 
 with st.container(border=True):
-    st.caption("O número menor e mais claro ao lado do valor é a variação percentual em relação à avaliação anterior. A linha escura no arco marca a nota de corte do teste.")
+    st.caption("O número menor e mais claro abaixo do valor mostra o resultado da avaliação anterior e, entre parênteses, a variação percentual. A linha escura no arco marca a nota de corte do teste.")
     render_gauges(figuras_mob)
 
 st.markdown("---")
@@ -1487,7 +1500,7 @@ st.markdown("---")
 st.subheader("Flexibilidade")
 
 with st.container(border=True):
-    st.caption("O número menor e mais claro ao lado do valor é a variação percentual em relação à avaliação anterior. A linha escura no arco marca a nota de corte do teste.")
+    st.caption("O número menor e mais claro abaixo do valor mostra o resultado da avaliação anterior e, entre parênteses, a variação percentual. A linha escura no arco marca a nota de corte do teste.")
     render_gauges(figuras_flex)
 
 st.markdown("---")
