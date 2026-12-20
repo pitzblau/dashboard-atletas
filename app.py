@@ -517,6 +517,12 @@ REGIOES_CORPO = {
     "coxa anterior":     [("frente", 0.35, 0.62), ("frente", 0.65, 0.62)],
     "joelho":            [("frente", 0.38, 0.745), ("frente", 0.62, 0.745)],
     "perna":             [("frente", 0.38, 0.82), ("frente", 0.62, 0.82)],
+    # "perna posterior" é a panturrilha (parte de trás da perna, vista de
+    # costas) — um nome mais específico/comprido que "perna" sozinho, e
+    # por isso tem prioridade sobre ele na hora de escolher a região (ver
+    # localizar_no_corpo: a correspondência mais longa sempre vence).
+    "perna posterior":   [("costas", 0.34, 0.80), ("costas", 0.66, 0.80)],
+    "panturrilha":       [("costas", 0.34, 0.80), ("costas", 0.66, 0.80)],
     "tornozelo":         [("frente", 0.38, 0.92), ("frente", 0.62, 0.92)],
     "pé":                [("frente", 0.38, 0.97), ("frente", 0.62, 0.97)],
     "pe":                [("frente", 0.38, 0.97), ("frente", 0.62, 0.97)],
