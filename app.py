@@ -367,6 +367,19 @@ ILUSTRACOES_TESTE = {
     "IQT": "assets/iqt.png",
 }
 
+# Nome completo de cada teste (mostrado como título do bloco) — a chave é
+# o nome da variável sem o sufixo "_direita"/"_esquerda".
+NOMES_TESTE = {
+    "Rot_externa": "Rotação externa de quadril",
+    "Rot_interna": "Rotação interna de quadril",
+    "Dorsiflexão": "Dorsiflexão de tornozelo",
+    "Flexão_quadril": "Flexão de quadril",
+    "Adutores": "Adutores",
+    "Reto_femoral": "Reto femoral",
+    "IQT": "Isquiotibiais",
+    "Iliopsoas": "Iliopsoas",
+}
+
 
 def _nome_base_teste(var):
     """Tira o sufixo '_direita'/'_esquerda' do nome da variável, pra achar
@@ -525,31 +538,31 @@ def montar_gauges(variaveis, dados_linha, dados_anteriores_linha):
 
 
 def render_gauges(figuras):
-    """Desenha os gauges em pares (direita/esquerda de um mesmo teste): o
-    nome do teste como título, a imagem ilustrativa pequena em cima (quando
-    cadastrada em ILUSTRACOES_TESTE) e os dois gauges (D/E) lado a lado
-    embaixo — cada um desses três elementos com sua própria borda."""
+    """Desenha os gauges em pares (direita/esquerda de um mesmo teste), um
+    bloco por teste: nome completo do teste como título e, numa linha só,
+    a imagem ilustrativa (quando cadastrada em ILUSTRACOES_TESTE) e os dois
+    gauges, todos do mesmo tamanho — tudo dentro de UMA ÚNICA borda que
+    abraça o bloco inteiro."""
     for i in range(0, len(figuras), 2):
         par = figuras[i:i + 2]
         var_base = _nome_base_teste(par[0][0])
-        nome_teste = re.sub(r"\s+[DE]$", "", par[0][1])  # "Dorsi D" -> "Dorsi"
+        nome_teste = NOMES_TESTE.get(var_base, var_base.replace("_", " "))
         ilustracao = ILUSTRACOES_TESTE.get(var_base)
+        tem_ilustracao = bool(ilustracao and os.path.exists(ilustracao))
 
-        st.markdown(f"**{nome_teste}**")
+        with st.container(border=True):
+            st.markdown(f"**{nome_teste}**")
 
-        if ilustracao and os.path.exists(ilustracao):
-            # imagem pequena (do tamanho de um gauge), centralizada acima
-            # dos dois gauges — só pra situar visualmente o teste, não pra
-            # dominar o espaço.
-            _, col_img, _ = st.columns([1, 1, 1])
-            with col_img:
-                with st.container(border=True):
+            colunas = st.columns(3 if tem_ilustracao else 2)
+            if tem_ilustracao:
+                with colunas[0]:
                     st.image(ilustracao, use_container_width=True)
+                colunas_gauges = colunas[1:]
+            else:
+                colunas_gauges = colunas
 
-        col_d, col_e = st.columns(2)
-        for col, (_, nome, fig) in zip((col_d, col_e), par):
-            with col:
-                with st.container(border=True):
+            for col, (_, nome, fig) in zip(colunas_gauges, par):
+                with col:
                     st.plotly_chart(fig, use_container_width=True)
 
 
@@ -1055,64 +1068,68 @@ def _fig_gauge_para_pdf(fig):
 
 def _adicionar_grade_imagens(pdf, figuras, largura_px=560, altura_px=340, escala=2):
     """Desenha os gauges em pares (direita/esquerda de um mesmo teste), um
-    bloco por teste — igual à tela: nome do teste, imagem ilustrativa
-    pequena centralizada em cima (quando cadastrada em ILUSTRACOES_TESTE) e
-    os dois gauges lado a lado embaixo, cada elemento com sua própria
-    borda."""
+    bloco por teste — igual à tela: nome completo do teste como título e,
+    numa linha só, a imagem ilustrativa (quando cadastrada em
+    ILUSTRACOES_TESTE) e os dois gauges, todos do mesmo tamanho — com UMA
+    ÚNICA borda abraçando o bloco inteiro (título + linha de imagens)."""
     margem = 12
     gap = 5
+    padding_interno = 3
     largura_util = 210 - 2 * margem
     cor_borda = (225, 224, 217)  # sempre neutra/clara, independente do tema
-
-    largura_mm_gauge = (largura_util - gap) / 2
-    altura_mm_gauge = largura_mm_gauge * (altura_px / largura_px)
 
     for i in range(0, len(figuras), 2):
         par = figuras[i:i + 2]
         var_base = _nome_base_teste(par[0][0])
-        nome_teste = re.sub(r"\s+[DE]$", "", par[0][1])
+        nome_teste = NOMES_TESTE.get(var_base, var_base.replace("_", " "))
         ilustracao = ILUSTRACOES_TESTE.get(var_base)
         tem_ilustracao = bool(ilustracao and os.path.exists(ilustracao))
 
-        altura_titulo = 6
-        largura_ilustracao_mm = 0
-        altura_ilustracao_mm = 0
+        n_cols = 3 if tem_ilustracao else 2
+        largura_util_interna = largura_util - 2 * padding_interno
+        largura_item = (largura_util_interna - gap * (n_cols - 1)) / n_cols
+        altura_gauge = largura_item * (altura_px / largura_px)
+
+        altura_ilustracao = 0
         if tem_ilustracao:
             with Image.open(ilustracao) as img_ref:
-                proporcao_ilustracao = img_ref.height / img_ref.width
-            # pequena: do tamanho de um gauge, não da linha inteira.
-            largura_ilustracao_mm = largura_mm_gauge * 0.6
-            altura_ilustracao_mm = largura_ilustracao_mm * proporcao_ilustracao
+                altura_ilustracao = largura_item * (img_ref.height / img_ref.width)
 
-        altura_bloco_ilustracao = altura_ilustracao_mm + 3 if tem_ilustracao else 0
-        altura_total = altura_titulo + altura_bloco_ilustracao + altura_mm_gauge + 6
+        altura_linha_itens = max(altura_gauge, altura_ilustracao)
+        altura_titulo = 7
+        altura_total = padding_interno + altura_titulo + altura_linha_itens + padding_interno
 
         _garantir_espaco(pdf, altura_total)
         y = pdf.get_y()
 
-        pdf.set_xy(margem, y)
+        # título do teste
+        pdf.set_xy(margem + padding_interno, y + padding_interno)
         pdf.set_font("Helvetica", "B", 10)
         pdf.set_text_color(20, 20, 20)
-        pdf.cell(largura_util, altura_titulo, nome_teste, ln=True)
+        pdf.cell(largura_util_interna, altura_titulo, nome_teste)
         pdf.set_text_color(0, 0, 0)
 
-        y_ilustracao = y + altura_titulo
-        if tem_ilustracao:
-            x_ilustracao = margem + (largura_util - largura_ilustracao_mm) / 2
-            pdf.image(ilustracao, x=x_ilustracao, y=y_ilustracao, w=largura_ilustracao_mm)
-            pdf.set_draw_color(*cor_borda)
-            pdf.rect(x_ilustracao, y_ilustracao, largura_ilustracao_mm, altura_ilustracao_mm)
+        # imagem + os dois gauges, lado a lado, todos do mesmo tamanho,
+        # centralizados verticalmente dentro da altura da linha
+        x = margem + padding_interno
+        y_itens = y + padding_interno + altura_titulo
 
-        y_gauges = y_ilustracao + altura_bloco_ilustracao
-        x = margem
+        if tem_ilustracao:
+            y_centralizada = y_itens + (altura_linha_itens - altura_ilustracao) / 2
+            pdf.image(ilustracao, x=x, y=y_centralizada, w=largura_item)
+            x += largura_item + gap
+
         for _, _, fig in par:
             png = _fig_gauge_para_pdf(fig).to_image(format="png", width=largura_px, height=altura_px, scale=escala)
-            pdf.image(io.BytesIO(png), x=x, y=y_gauges, w=largura_mm_gauge)
-            pdf.set_draw_color(*cor_borda)
-            pdf.rect(x, y_gauges, largura_mm_gauge, altura_mm_gauge)
-            x += largura_mm_gauge + gap
+            y_centralizada = y_itens + (altura_linha_itens - altura_gauge) / 2
+            pdf.image(io.BytesIO(png), x=x, y=y_centralizada, w=largura_item)
+            x += largura_item + gap
 
-        pdf.set_y(y + altura_total)
+        # uma única borda abraçando o bloco inteiro (título + imagens)
+        pdf.set_draw_color(*cor_borda)
+        pdf.rect(margem, y, largura_util, altura_total)
+
+        pdf.set_y(y + altura_total + 4)
 
 
 def _baixar_imagem_bytes(url, timeout=6):
@@ -1444,27 +1461,27 @@ st.write("")
 # VARIÁVEIS
 # -----------------------
 variaveis_mob = [
-    ("Rot_externa_direita", "Rot Ext D"),
-    ("Rot_externa_esquerda", "Rot Ext E"),
-    ("Rot_interna_direita", "Rot Int D"),
-    ("Rot_interna_esquerda", "Rot Int E"),
-    ("Dorsiflexão_direita", "Dorsi D", 10, 50),
-    ("Dorsiflexão_esquerda", "Dorsi E", 10, 50),
+    ("Rot_externa_direita", "Direita"),
+    ("Rot_externa_esquerda", "Esquerda"),
+    ("Rot_interna_direita", "Direita"),
+    ("Rot_interna_esquerda", "Esquerda"),
+    ("Dorsiflexão_direita", "Direita", 10, 50),
+    ("Dorsiflexão_esquerda", "Esquerda", 10, 50),
 ]
 
 variaveis_flex = [
-    ("Flexão_quadril_direita", "Flex Q D", 0, 160),
-    ("Flexão_quadril_esquerda", "Flex Q E", 0, 160),
-    ("Adutores_direita", "Adutor D", 0, 30),
-    ("Adutores_esquerda", "Adutor E", 0, 30),
+    ("Flexão_quadril_direita", "Direita", 0, 160),
+    ("Flexão_quadril_esquerda", "Esquerda", 0, 160),
+    ("Adutores_direita", "Direita", 0, 30),
+    ("Adutores_esquerda", "Esquerda", 0, 30),
 
-    ("Reto_femoral_direita", "Reto Fem D", 50, 120),
-    ("Reto_femoral_esquerda", "Reto Fem E", 50, 120),
-    ("IQT_direita", "IQT D", 90, 180),
-    ("IQT_esquerda", "IQT E", 90, 180),
+    ("Reto_femoral_direita", "Direita", 50, 120),
+    ("Reto_femoral_esquerda", "Esquerda", 50, 120),
+    ("IQT_direita", "Direita", 90, 180),
+    ("IQT_esquerda", "Esquerda", 90, 180),
 
-    ("Iliopsoas_direita", "Ilio D", -20, 20),
-    ("Iliopsoas_esquerda", "Ilio E", -20, 20),
+    ("Iliopsoas_direita", "Direita", -20, 20),
+    ("Iliopsoas_esquerda", "Esquerda", -20, 20),
 ]
 
 # figuras dos gauges — geradas uma única vez e reaproveitadas na tela e no PDF
