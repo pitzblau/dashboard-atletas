@@ -284,6 +284,29 @@ NOTAS_DE_CORTE = {
 }
 
 
+# Imagens ilustrativas de cada teste (mostradas ao lado do par de gauges
+# D/E correspondente, tanto na tela quanto no PDF) — a chave é o nome do
+# teste SEM o sufixo "_direita"/"_esquerda". Vão sendo adicionadas aos
+# poucos conforme as imagens chegam; teste sem entrada aqui simplesmente
+# não mostra ilustração nenhuma (comportamento de antes).
+ILUSTRACOES_TESTE = {
+    "Dorsiflexão": "assets/dorsiflexao_tornozelo.png",
+    "Rot_interna": "assets/rotacao_interna.png",
+    "Rot_externa": "assets/rotacao_externa.png",
+    "Iliopsoas": "assets/iliopsoas.png",
+    "Reto_femoral": "assets/reto_femoral.png",
+    "Adutores": "assets/adutores.png",
+    "Flexão_quadril": "assets/flexao_quadril.png",
+    "IQT": "assets/iqt.png",
+}
+
+
+def _nome_base_teste(var):
+    """Tira o sufixo '_direita'/'_esquerda' do nome da variável, pra achar
+    a imagem ilustrativa do teste (que vale para os dois lados)."""
+    return re.sub(r"_(direita|esquerda)$", "", var)
+
+
 def dentro_do_parametro(var, valor):
     """Verifica se `valor` está dentro do parâmetro de normalidade de `var`,
     de acordo com NOTAS_DE_CORTE. Retorna None se não houver nota de corte
@@ -328,9 +351,13 @@ def gauge(valor, titulo, min_val=0, max_val=100, valor_anterior=None, var=None, 
     )
 
     # Marcação da nota de corte: uma linha grossa no ponto de corte (ou duas,
-    # para o tipo "faixa") feita com uma "threshold" do próprio Plotly, e um
-    # realce discreto (steps) da zona que representa "dentro do parâmetro",
-    # para o usuário ver de relance se a faixa foi atingida.
+    # para o tipo "faixa") feita com uma "threshold" do próprio Plotly.
+    # (Antes também havia um realce de fundo — "steps" — colorindo a zona
+    # boa/ruim do arco inteiro, mas como a barra sólida do valor sempre
+    # cobre esse fundo a partir do zero/início do eixo, só sobrava um
+    # pedacinho de cor visível perto do início ou do fim do arco, sem
+    # relação clara com o corte — por isso foi removido; a linha de corte
+    # sozinha já comunica isso sem ambiguidade.)
     corte = NOTAS_DE_CORTE.get(var) if var else None
     if corte is not None:
         if corte["tipo"] == "min":
@@ -339,26 +366,13 @@ def gauge(valor, titulo, min_val=0, max_val=100, valor_anterior=None, var=None, 
                 'thickness': 0.85,
                 'value': corte["valor"],
             }
-            indicator_kwargs['gauge']['steps'] = [
-                {'range': [min_val, corte["valor"]], 'color': 'rgba(200,16,46,0.10)'},
-                {'range': [corte["valor"], max_val], 'color': 'rgba(110,139,90,0.18)'},
-            ]
         elif corte["tipo"] == "max":
             indicator_kwargs['gauge']['threshold'] = {
                 'line': {'color': COR_TEXTO, 'width': 3},
                 'thickness': 0.85,
                 'value': corte["valor"],
             }
-            indicator_kwargs['gauge']['steps'] = [
-                {'range': [min_val, corte["valor"]], 'color': 'rgba(110,139,90,0.18)'},
-                {'range': [corte["valor"], max_val], 'color': 'rgba(200,16,46,0.10)'},
-            ]
         elif corte["tipo"] == "faixa":
-            indicator_kwargs['gauge']['steps'] = [
-                {'range': [min_val, corte["min"]], 'color': 'rgba(200,16,46,0.10)'},
-                {'range': [corte["min"], corte["max"]], 'color': 'rgba(110,139,90,0.18)'},
-                {'range': [corte["max"], max_val], 'color': 'rgba(200,16,46,0.10)'},
-            ]
             # o recurso "threshold" do Plotly só desenha UMA linha por
             # Indicator — para mostrar as duas linhas da faixa (mínimo e
             # máximo) usamos um segundo Indicator igual, com o mesmo
@@ -422,7 +436,8 @@ def montar_gauges(variaveis, dados_linha, dados_anteriores_linha):
     """Cria as figuras de gauge (valor + variação % vs. avaliação anterior)
     para uma lista de variáveis, a partir de uma linha de dados específica
     (permite reaproveitar para o atleta selecionado OU para qualquer outro
-    atleta, no caso do relatório em lote). Retorna [(nome, fig), ...]."""
+    atleta, no caso do relatório em lote). Retorna [(var, nome, fig), ...]
+    — a lista segue sempre aos pares (direita, esquerda) do mesmo teste."""
     figuras = []
 
     for item in variaveis:
@@ -434,6 +449,7 @@ def montar_gauges(variaveis, dados_linha, dados_anteriores_linha):
 
         valor_anterior = dados_anteriores_linha.get(var) if dados_anteriores_linha is not None else None
         figuras.append((
+            var,
             nome,
             gauge(dados_linha.get(var), nome, min_v, max_v, valor_anterior, var=var),
         ))
@@ -441,13 +457,28 @@ def montar_gauges(variaveis, dados_linha, dados_anteriores_linha):
     return figuras
 
 
-def render_gauges(figuras, n_cols):
-    """Desenha uma grade de gauges já prontos, n_cols por linha."""
-    for i in range(0, len(figuras), n_cols):
-        cols = st.columns(n_cols)
-        linha = figuras[i:i + n_cols]
+def render_gauges(figuras, n_cols=None):
+    """Desenha os gauges em pares (direita/esquerda de um mesmo teste) —
+    quando existe uma imagem ilustrativa cadastrada em ILUSTRACOES_TESTE
+    pra esse teste, ela aparece numa coluna ao lado do par; senão, mostra
+    só os dois gauges, como antes."""
+    for i in range(0, len(figuras), 2):
+        par = figuras[i:i + 2]
+        var_base = _nome_base_teste(par[0][0])
+        ilustracao = ILUSTRACOES_TESTE.get(var_base)
 
-        for col, (nome, fig) in zip(cols, linha):
+        if ilustracao and os.path.exists(ilustracao):
+            # a ilustração fica numa coluna mais estreita que a dos gauges
+            # (ela é alta/estreita; o gauge é baixo/largo — em colunas
+            # iguais ela ficaria desproporcionalmente grande).
+            col_img, col_d, col_e = st.columns([0.8, 1, 1])
+            with col_img:
+                st.image(ilustracao, use_container_width=True)
+            colunas_gauges = [col_d, col_e]
+        else:
+            colunas_gauges = st.columns(len(par))
+
+        for col, (_, nome, fig) in zip(colunas_gauges, par):
             with col:
                 st.plotly_chart(fig, use_container_width=True)
 
@@ -625,6 +656,19 @@ def localizar_no_corpo(texto_regiao, lateralidade=None):
     return pontos
 
 
+def _extrair_data_lesao(lesao):
+    """Lê a data da lesão (coluna 'Data_da_lesão'/'Data_da_lesao') e tenta
+    interpretá-la como data de verdade, pra poder ORDENAR as lesões do
+    mais antigo pro mais novo dentro de uma mesma caixa. Retorna um
+    pd.Timestamp, ou pd.NaT se a data estiver vazia/não reconhecida."""
+    for nome_coluna in ("Data_da_lesão", "Data_da_lesao"):
+        if nome_coluna in lesao and pd.notna(lesao.get(nome_coluna)):
+            valor = str(lesao[nome_coluna]).strip()
+            if valor and valor != "None":
+                return pd.to_datetime(valor, dayfirst=True, errors="coerce")
+    return pd.NaT
+
+
 def _texto_caixa_lesao(lesao, coluna_regiao, coluna_lateralidade):
     """Monta o texto (em HTML simples, aceito pelas anotações do Plotly)
     de UMA lesão, no formato: 'Diagnóstico — Região (Lado, Tipo)' seguido
@@ -707,16 +751,26 @@ def montar_figura_corpo(lesoes_df, view):
             continue
 
         texto_lesao = _texto_caixa_lesao(lesao, coluna_regiao, coluna_lateralidade)
+        data_lesao = _extrair_data_lesao(lesao)
 
         for ponto in pontos:
-            grupos.setdefault(ponto, []).append(texto_lesao)
+            grupos.setdefault(ponto, []).append((data_lesao, texto_lesao))
 
     # monta a lista de itens (ponto + texto já combinado) e divide em duas
     # colunas (esquerda/direita do canvas) pra empilhar as caixas de cima
     # pra baixo sem sobrepor — cada caixa fica numa coluna fixa fora do
     # corpo, com uma linha fina ligando até o ponto exato da lesão.
     itens = []
-    for (_, x_frac, y_frac), textos in grupos.items():
+    for (_, x_frac, y_frac), entradas in grupos.items():
+        # dentro de uma mesma caixa (quando há mais de uma lesão na mesma
+        # região), a mais ANTIGA aparece primeiro — faz mais sentido ler o
+        # histórico dessa região em ordem cronológica. Lesões sem data
+        # reconhecida ficam por último, nessa ordem.
+        entradas_ordenadas = sorted(
+            entradas,
+            key=lambda e: (e[0] is None or pd.isna(e[0]), e[0] if e[0] is not None and pd.notna(e[0]) else pd.Timestamp.max),
+        )
+        textos = [texto for _, texto in entradas_ordenadas]
         x_ponta, y_ponta = _frac_para_dado(x_frac, y_frac)
         texto_caixa = "<br>—<br>".join(textos)
         n_linhas = texto_caixa.count("<br>") + 1
@@ -886,34 +940,62 @@ def _garantir_espaco(pdf, altura_necessaria, margem_topo=15):
         pdf.set_y(margem_topo)
 
 
-def _adicionar_grade_imagens(pdf, figuras, n_cols=2, largura_px=560, altura_px=340, escala=2):
+def _adicionar_grade_imagens(pdf, figuras, largura_px=560, altura_px=340, escala=2):
+    """Desenha os gauges em pares (direita/esquerda de um mesmo teste), uma
+    linha por teste — igual à tela: quando há uma imagem ilustrativa
+    cadastrada em ILUSTRACOES_TESTE pra esse teste, ela entra numa terceira
+    coluna ao lado dos dois gauges; senão, a linha fica só com os dois."""
     margem = 12
     gap = 6
     largura_util = 210 - 2 * margem
-    largura_mm = (largura_util - gap * (n_cols - 1)) / n_cols
-    altura_mm = largura_mm * (altura_px / largura_px)
 
-    x0 = margem
-    x = x0
+    proporcao_gauge = altura_px / largura_px  # altura/largura de UM gauge
 
-    for idx, (_, fig) in enumerate(figuras):
-        coluna_na_linha = idx % n_cols
-        if coluna_na_linha == 0:
-            # só verifica espaço no início de cada LINHA — garante que a
-            # linha inteira de gauges caiba, em vez de cortar no meio.
-            _garantir_espaco(pdf, altura_mm)
-            y = pdf.get_y()
-            x = x0
+    for i in range(0, len(figuras), 2):
+        par = figuras[i:i + 2]
+        var_base = _nome_base_teste(par[0][0])
+        ilustracao = ILUSTRACOES_TESTE.get(var_base)
+        tem_ilustracao = bool(ilustracao and os.path.exists(ilustracao))
 
-        png = fig.to_image(format="png", width=largura_px, height=altura_px, scale=escala)
-        pdf.image(io.BytesIO(png), x=x, y=y, w=largura_mm)
+        largura_ilustracao = 0
+        if tem_ilustracao:
+            with Image.open(ilustracao) as img_ref:
+                proporcao_ilustracao = img_ref.height / img_ref.width  # altura/largura
 
-        if coluna_na_linha == n_cols - 1:
-            pdf.set_y(y + altura_mm)
-        x += largura_mm + gap
+            # A ilustração tem uma proporção bem diferente da dos gauges
+            # (ela é alta/estreita; o gauge é baixo/largo). Se ela ocupasse
+            # uma coluna do mesmo tamanho que a dos gauges, ficaria bem
+            # mais alta que eles, sobrando um vão de página enorme do lado
+            # (foi o que aconteceu numa primeira tentativa). Em vez disso,
+            # calculamos a largura da coluna da ilustração que faz a ALTURA
+            # dela bater com a altura que os gauges já vão ter, pros três
+            # ficarem visualmente alinhados na mesma linha.
+            largura_ilustracao = (proporcao_gauge * (largura_util - 2 * gap)) / (2 * proporcao_ilustracao + proporcao_gauge)
+            # limites de bom senso, pra nunca ficar minúscula nem gigante
+            largura_ilustracao = max(0.15 * largura_util, min(largura_ilustracao, 0.42 * largura_util))
 
-    if len(figuras) % n_cols != 0:
-        pdf.set_y(y + altura_mm)
+        largura_mm_gauge = (largura_util - largura_ilustracao - (2 * gap if tem_ilustracao else gap)) / 2
+        altura_mm = largura_mm_gauge * proporcao_gauge
+
+        altura_linha = altura_mm
+        if tem_ilustracao:
+            altura_ilustracao_mm = largura_ilustracao * proporcao_ilustracao
+            altura_linha = max(altura_linha, altura_ilustracao_mm)
+
+        _garantir_espaco(pdf, altura_linha)
+        y = pdf.get_y()
+        x = margem
+
+        if tem_ilustracao:
+            pdf.image(ilustracao, x=x, y=y, w=largura_ilustracao)
+            x += largura_ilustracao + gap
+
+        for _, _, fig in par:
+            png = fig.to_image(format="png", width=largura_px, height=altura_px, scale=escala)
+            pdf.image(io.BytesIO(png), x=x, y=y, w=largura_mm_gauge)
+            x += largura_mm_gauge + gap
+
+        pdf.set_y(y + altura_linha)
 
     pdf.set_y(pdf.get_y() + 4)
 
@@ -983,10 +1065,10 @@ def gerar_pdf(atleta, ano, av, dados, dados_anteriores, figuras_mob, figuras_fle
         pdf.set_text_color(0, 0, 0)
 
     titulo_secao("Mobilidade", altura_bloco_seguinte=40)
-    _adicionar_grade_imagens(pdf, figuras_mob, n_cols=2)
+    _adicionar_grade_imagens(pdf, figuras_mob)
 
     titulo_secao("Flexibilidade", altura_bloco_seguinte=40)
-    _adicionar_grade_imagens(pdf, figuras_flex, n_cols=2)
+    _adicionar_grade_imagens(pdf, figuras_flex)
 
     largura_mm_radar = 110
     altura_mm_radar = largura_mm_radar * (420 / 520)
@@ -1343,7 +1425,7 @@ st.subheader("Mobilidade")
 
 with st.container(border=True):
     st.caption("O número menor e mais claro ao lado do valor é a variação percentual em relação à avaliação anterior. A linha escura no arco marca a nota de corte do teste.")
-    render_gauges(figuras_mob, n_cols=4)
+    render_gauges(figuras_mob)
 
 st.markdown("---")
 
@@ -1354,7 +1436,7 @@ st.subheader("Flexibilidade")
 
 with st.container(border=True):
     st.caption("O número menor e mais claro ao lado do valor é a variação percentual em relação à avaliação anterior. A linha escura no arco marca a nota de corte do teste.")
-    render_gauges(figuras_flex, n_cols=4)
+    render_gauges(figuras_flex)
 
 st.markdown("---")
 
