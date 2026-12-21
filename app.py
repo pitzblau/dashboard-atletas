@@ -1317,54 +1317,170 @@ def gerar_relatorios_todos_atletas(ano, av):
     return buffer_zip.getvalue(), gerados
 
 
-# Colunas de teste mostradas no relatório geral (mesmos testes dos gauges,
-# na mesma ordem Mobilidade -> Flexibilidade, mais o SHT) — cada uma vira
-# uma coluna na planilha.
-COLUNAS_RELATORIO_GERAL = [
-    "Rot_externa_direita", "Rot_externa_esquerda",
-    "Rot_interna_direita", "Rot_interna_esquerda",
-    "Dorsiflexão_direita", "Dorsiflexão_esquerda",
-    "Flexão_quadril_direita", "Flexão_quadril_esquerda",
-    "Adutores_direita", "Adutores_esquerda",
-    "Reto_femoral_direita", "Reto_femoral_esquerda",
-    "IQT_direita", "IQT_esquerda",
-    "Iliopsoas_direita", "Iliopsoas_esquerda",
-    "SHT_direita", "SHT_esquerda", "%_SHT",
+# Os 8 testes mostrados no relatório geral (mesma ordem Mobilidade ->
+# Flexibilidade dos gauges), cada um com um nome curto pra caber na grade.
+TESTES_RELATORIO_GERAL = [
+    "Rot_externa", "Rot_interna", "Dorsiflexão", "Flexão_quadril",
+    "Adutores", "Reto_femoral", "IQT", "Iliopsoas",
 ]
 
+NOMES_TESTE_CURTO = {
+    "Rot_externa": "Rotação externa",
+    "Rot_interna": "Rotação interna",
+    "Dorsiflexão": "Dorsiflexão",
+    "Flexão_quadril": "Flexão quadril",
+    "Adutores": "Adutores",
+    "Reto_femoral": "Reto femoral",
+    "IQT": "IQT",
+    "Iliopsoas": "Iliopsoas",
+}
 
-def gerar_relatorio_geral(ano, av):
-    """Monta uma planilha (.xlsx) com UMA linha por atleta — usando a
-    MESMA Ano/Avaliação selecionada no momento no app (ex.: se está em
-    Ano 'dezembro-26' / Av 'Av 1', pega só os atletas que têm dados
-    exatamente nesse Ano/Avaliação) — um resumo rápido de todos os
-    atletas daquela avaliação, sem entrar atleta por atleta."""
+
+def gerar_relatorio_geral_pdf(ano, av):
+    """Gera um PDF-resumo de TODOS os atletas que têm dados na MESMA
+    Ano/Avaliação selecionada no momento no app (ex.: Ano 'dezembro-26' /
+    Av 'Av 1') — uma linha (bloco) por atleta: nome + foto à esquerda, e
+    os 8 testes (Direita/Esquerda) organizados numa grade à direita.
+    Cabeçalho com o nome do app só no início da folha."""
     df_filtrado = df_avaliacao[
         (df_avaliacao["Ano"] == ano) & (df_avaliacao["Av"] == av)
     ]
 
-    linhas = []
+    pdf = FPDF()
+    pdf.set_auto_page_break(auto=False)
+    pdf.add_page()
 
-    for nome_atleta in sorted(df_filtrado["Nome"].dropna().unique()):
-        linha_atleta = df_filtrado[df_filtrado["Nome"] == nome_atleta].iloc[0]
+    # Cabeçalho (mesmo estilo do relatório individual), só no início da folha
+    pdf.set_fill_color(*COR_PRIMARIA_RGB)
+    pdf.rect(0, 0, 210, 28, style="F")
 
-        linha = {
-            "Nome": nome_atleta,
-            "Ano": linha_atleta.get("Ano"),
-            "Avaliação": linha_atleta.get("Av"),
-        }
-        for col in COLUNAS_RELATORIO_GERAL:
-            linha[col] = linha_atleta.get(col)
+    if os.path.exists(LOGO_PATH):
+        pdf.image(LOGO_PATH, x=8, y=3, h=22)
+        texto_x = 34
+    else:
+        texto_x = 10
 
-        linhas.append(linha)
+    pdf.set_xy(texto_x, 6)
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Helvetica", "B", 15)
+    pdf.cell(0, 7, "Relatorio Geral - Todos os Atletas", ln=True)
+    pdf.set_x(texto_x)
+    pdf.set_font("Helvetica", "", 10)
+    pdf.cell(0, 5, f"Ano {ano}  |  Avaliacao {av}", ln=True)
+    pdf.set_x(texto_x)
+    pdf.set_font("Helvetica", "", 8)
+    pdf.cell(0, 4, f"Relatorio gerado em {datetime.now().strftime('%d/%m/%Y %H:%M')}", ln=True)
+    pdf.set_text_color(0, 0, 0)
+    pdf.set_y(34)
 
-    df_resumo = pd.DataFrame(linhas)
+    margem = 12
+    gap = 5
+    largura_util = 210 - 2 * margem
+    largura_esquerda = 38
+    largura_direita = largura_util - largura_esquerda - gap
 
-    buffer = io.BytesIO()
-    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-        df_resumo.to_excel(writer, index=False, sheet_name="Resumo")
-    buffer.seek(0)
-    return buffer.getvalue()
+    altura_nome = 8
+    altura_foto = 28
+    altura_bloco = altura_nome + altura_foto  # mesma altura total da caixa da direita
+
+    n_cols_grade = 4
+    n_linhas_grade = 2
+    largura_celula = largura_direita / n_cols_grade
+    altura_celula = altura_bloco / n_linhas_grade
+
+    cor_borda = (225, 224, 217)  # sempre neutra/clara
+    cor_ok_rgb = _hex_para_rgb(COR_OK)
+    cor_fora_rgb = _hex_para_rgb(COR_FORA)
+    cor_neutra_rgb = (90, 90, 90)
+
+    nomes_atletas = sorted(df_filtrado["Nome"].dropna().unique())
+
+    for nome_atleta in nomes_atletas:
+        linha = df_filtrado[df_filtrado["Nome"] == nome_atleta].iloc[0]
+
+        _garantir_espaco(pdf, altura_bloco + 6)
+        y = pdf.get_y()
+        x = margem
+
+        # --- caixa do nome (topo, à esquerda) ---
+        pdf.set_draw_color(*cor_borda)
+        pdf.rect(x, y, largura_esquerda, altura_nome)
+        pdf.set_xy(x + 2, y + 1.8)
+        pdf.set_font("Helvetica", "B", 9)
+        pdf.multi_cell(largura_esquerda - 4, 4, str(nome_atleta), align="L")
+
+        # --- caixa da foto (embaixo, à esquerda) ---
+        y_foto = y + altura_nome
+        pdf.rect(x, y_foto, largura_esquerda, altura_foto)
+        url_foto = obter_url_foto(nome_atleta)
+        foto_bytes = _baixar_imagem_bytes(url_foto) if url_foto else None
+        if foto_bytes:
+            try:
+                img_pil = Image.open(io.BytesIO(foto_bytes))
+                razao = img_pil.width / img_pil.height
+                h_img = altura_foto - 4
+                w_img = h_img * razao
+                if w_img > largura_esquerda - 4:
+                    w_img = largura_esquerda - 4
+                    h_img = w_img / razao
+                pdf.image(
+                    io.BytesIO(foto_bytes),
+                    x=x + (largura_esquerda - w_img) / 2,
+                    y=y_foto + (altura_foto - h_img) / 2,
+                    w=w_img, h=h_img,
+                )
+            except Exception:
+                pass
+
+        # --- caixa dos testes (à direita, grade 4x2) ---
+        x_direita = x + largura_esquerda + gap
+        pdf.set_draw_color(*cor_borda)
+        pdf.rect(x_direita, y, largura_direita, altura_bloco)
+
+        for i, var_base in enumerate(TESTES_RELATORIO_GERAL):
+            col = i % n_cols_grade
+            lin = i // n_cols_grade
+            cx = x_direita + col * largura_celula
+            cy = y + lin * altura_celula
+
+            nome_curto = NOMES_TESTE_CURTO.get(var_base, var_base)
+            valor_d = linha.get(f"{var_base}_direita")
+            valor_e = linha.get(f"{var_base}_esquerda")
+
+            pdf.set_xy(cx + 2, cy + 2)
+            pdf.set_font("Helvetica", "B", 7.5)
+            pdf.set_text_color(60, 60, 60)
+            pdf.multi_cell(largura_celula - 4, 3.4, nome_curto, align="L")
+
+            y_valores = cy + altura_celula - 9
+            pdf.set_font("Helvetica", "", 8.5)
+
+            if valor_d is not None and pd.notna(valor_d):
+                ok_d = dentro_do_parametro(f"{var_base}_direita", valor_d)
+                cor_d = cor_fora_rgb if ok_d is False else (cor_ok_rgb if ok_d else cor_neutra_rgb)
+                texto_d = f"D: {_formatar_numero(valor_d)}"
+            else:
+                cor_d = cor_neutra_rgb
+                texto_d = "D: -"
+            pdf.set_xy(cx + 2, y_valores)
+            pdf.set_text_color(*cor_d)
+            pdf.cell(largura_celula - 4, 4, texto_d)
+
+            if valor_e is not None and pd.notna(valor_e):
+                ok_e = dentro_do_parametro(f"{var_base}_esquerda", valor_e)
+                cor_e = cor_fora_rgb if ok_e is False else (cor_ok_rgb if ok_e else cor_neutra_rgb)
+                texto_e = f"E: {_formatar_numero(valor_e)}"
+            else:
+                cor_e = cor_neutra_rgb
+                texto_e = "E: -"
+            pdf.set_xy(cx + 2, y_valores + 4.2)
+            pdf.set_text_color(*cor_e)
+            pdf.cell(largura_celula - 4, 4, texto_e)
+
+        pdf.set_text_color(0, 0, 0)
+        pdf.set_y(y + altura_bloco + 6)
+
+    return bytes(pdf.output())
 
 
 # -----------------------
@@ -1536,22 +1652,19 @@ with col_btn_lote:
 with col_btn_geral:
     if st.button("📊 Gerar relatório geral (Ano/Avaliação atual)"):
         with st.spinner("Gerando relatório geral..."):
-            st.session_state.geral_bytes = gerar_relatorio_geral(ano, av)
+            st.session_state.geral_bytes = gerar_relatorio_geral_pdf(ano, av)
             st.session_state.geral_chave = f"{ano}|{av}"
 
     if st.session_state.geral_bytes is not None and st.session_state.geral_chave == f"{ano}|{av}":
         st.download_button(
-            label="⬇️ Baixar relatório geral (.xlsx)",
+            label="⬇️ Baixar relatório geral (.pdf)",
             data=st.session_state.geral_bytes,
-            file_name=f"relatorio_geral_{ano}_{av}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            file_name=f"relatorio_geral_{ano}_{av}.pdf",
+            mime="application/pdf",
         )
         st.caption(f"Uma linha por atleta, com os dados da avaliação Ano {ano} · {av}.")
     elif st.session_state.geral_bytes is not None:
         st.caption("O Ano/Avaliação mudou desde o último relatório gerado — clique de novo para atualizar.")
-        st.caption("Uma linha por atleta, com a avaliação mais recente de cada um.")
-    elif st.session_state.zip_bytes is not None:
-        st.caption("O Ano/Avaliação mudou desde o último lote gerado — clique de novo para atualizar.")
 
 st.markdown("---")
 
