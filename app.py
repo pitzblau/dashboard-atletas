@@ -1317,6 +1317,56 @@ def gerar_relatorios_todos_atletas(ano, av):
     return buffer_zip.getvalue(), gerados
 
 
+# Colunas de teste mostradas no relatório geral (mesmos testes dos gauges,
+# na mesma ordem Mobilidade -> Flexibilidade, mais o SHT) — cada uma vira
+# uma coluna na planilha.
+COLUNAS_RELATORIO_GERAL = [
+    "Rot_externa_direita", "Rot_externa_esquerda",
+    "Rot_interna_direita", "Rot_interna_esquerda",
+    "Dorsiflexão_direita", "Dorsiflexão_esquerda",
+    "Flexão_quadril_direita", "Flexão_quadril_esquerda",
+    "Adutores_direita", "Adutores_esquerda",
+    "Reto_femoral_direita", "Reto_femoral_esquerda",
+    "IQT_direita", "IQT_esquerda",
+    "Iliopsoas_direita", "Iliopsoas_esquerda",
+    "SHT_direita", "SHT_esquerda", "%_SHT",
+]
+
+
+def gerar_relatorio_geral(ano, av):
+    """Monta uma planilha (.xlsx) com UMA linha por atleta — usando a
+    MESMA Ano/Avaliação selecionada no momento no app (ex.: se está em
+    Ano 'dezembro-26' / Av 'Av 1', pega só os atletas que têm dados
+    exatamente nesse Ano/Avaliação) — um resumo rápido de todos os
+    atletas daquela avaliação, sem entrar atleta por atleta."""
+    df_filtrado = df_avaliacao[
+        (df_avaliacao["Ano"] == ano) & (df_avaliacao["Av"] == av)
+    ]
+
+    linhas = []
+
+    for nome_atleta in sorted(df_filtrado["Nome"].dropna().unique()):
+        linha_atleta = df_filtrado[df_filtrado["Nome"] == nome_atleta].iloc[0]
+
+        linha = {
+            "Nome": nome_atleta,
+            "Ano": linha_atleta.get("Ano"),
+            "Avaliação": linha_atleta.get("Av"),
+        }
+        for col in COLUNAS_RELATORIO_GERAL:
+            linha[col] = linha_atleta.get(col)
+
+        linhas.append(linha)
+
+    df_resumo = pd.DataFrame(linhas)
+
+    buffer = io.BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        df_resumo.to_excel(writer, index=False, sheet_name="Resumo")
+    buffer.seek(0)
+    return buffer.getvalue()
+
+
 # -----------------------
 # CABEÇALHO DO APP (logo + nome — fixo no topo, não é barra lateral)
 # -----------------------
@@ -1350,7 +1400,7 @@ with st.container(key="banner-atleta"):
             with st.container(key="select-atleta"):
                 atleta = st.selectbox(
                     "Atleta",
-                    df_avaliacao["Nome"].dropna().unique(),
+                    sorted(df_avaliacao["Nome"].dropna().unique()),
                 )
 
         df_atleta = df_avaliacao[df_avaliacao["Nome"] == atleta]
@@ -1442,7 +1492,11 @@ if "zip_bytes" not in st.session_state:
     st.session_state.zip_chave = None
     st.session_state.zip_qtd = 0
 
-col_btn_individual, col_btn_lote = st.columns(2)
+if "geral_bytes" not in st.session_state:
+    st.session_state.geral_bytes = None
+    st.session_state.geral_chave = None
+
+col_btn_individual, col_btn_lote, col_btn_geral = st.columns(3)
 
 with col_btn_individual:
     if st.button("📄 Gerar relatório em PDF (atleta selecionado)"):
@@ -1478,6 +1532,24 @@ with col_btn_lote:
             file_name=f"relatorios_{ano}_{av}.zip",
             mime="application/zip",
         )
+
+with col_btn_geral:
+    if st.button("📊 Gerar relatório geral (Ano/Avaliação atual)"):
+        with st.spinner("Gerando relatório geral..."):
+            st.session_state.geral_bytes = gerar_relatorio_geral(ano, av)
+            st.session_state.geral_chave = f"{ano}|{av}"
+
+    if st.session_state.geral_bytes is not None and st.session_state.geral_chave == f"{ano}|{av}":
+        st.download_button(
+            label="⬇️ Baixar relatório geral (.xlsx)",
+            data=st.session_state.geral_bytes,
+            file_name=f"relatorio_geral_{ano}_{av}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        st.caption(f"Uma linha por atleta, com os dados da avaliação Ano {ano} · {av}.")
+    elif st.session_state.geral_bytes is not None:
+        st.caption("O Ano/Avaliação mudou desde o último relatório gerado — clique de novo para atualizar.")
+        st.caption("Uma linha por atleta, com a avaliação mais recente de cada um.")
     elif st.session_state.zip_bytes is not None:
         st.caption("O Ano/Avaliação mudou desde o último lote gerado — clique de novo para atualizar.")
 
