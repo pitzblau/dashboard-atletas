@@ -14,6 +14,12 @@ import plotly.graph_objects as go
 from fpdf import FPDF
 from PIL import Image
 
+import matplotlib
+matplotlib.use("Agg")  # backend sem tela, só pra gerar imagem (leve, sem navegador)
+import matplotlib.pyplot as plt
+import matplotlib.patches
+import numpy as np
+
 # -----------------------------------------------------------------------
 # PALETA (sem azul — cores do clube: vermelho, preto, branco, cinza neutro)
 # -----------------------------------------------------------------------
@@ -473,12 +479,156 @@ def gauge(valor, titulo, min_val=0, max_val=100, valor_anterior=None, var=None, 
     return fig
 
 
+def _gauge_png(valor, titulo, min_val, max_val, valor_anterior, var,
+                largura_px=560, altura_px=340, dpi=130):
+    """Mesma informação do gauge acima (arco, barra, linha de corte, valor
+    e comparação com a avaliação anterior), mas desenhada com matplotlib em
+    vez de Plotly/Kaleido — usada SÓ no PDF, porque o Kaleido precisa de um
+    Chromium escondido rodando o tempo todo, e isso é o que vem estourando a
+    memória do servidor no relatório em lote. O matplotlib desenha a imagem
+    direto, em processo, sem abrir nenhum navegador — e libera a memória de
+    verdade assim que a figura é fechada (plt.close), sem esse vazamento.
+    Devolve os bytes do PNG já prontos pra embutir no PDF."""
+    val = safe(valor)
+
+    def _angulo(x):
+        frac = (x - min_val) / (max_val - min_val) if max_val != min_val else 0
+        frac = min(max(frac, 0), 1)
+        return np.radians(180 - frac * 180)
+
+    def _ponto(raio, ang):
+        return raio * np.cos(ang), raio * np.sin(ang)
+
+    fig = plt.figure(figsize=(largura_px / 100, altura_px / 100), dpi=dpi)
+    ax = fig.add_axes([0, 0, 1, 1])
+    ax.set_xlim(-1.35, 1.35)
+    ax.set_ylim(-0.65, 1.55)
+    ax.set_aspect("equal")
+    ax.axis("off")
+
+    espessura = 0.32
+
+    # arco de fundo (toda a faixa min→max)
+    ax.add_patch(matplotlib.patches.Wedge(
+        (0, 0), 1.0, 0, 180, width=espessura,
+        facecolor=COR_SUPERFICIE, edgecolor=COR_EIXO, linewidth=1.1,
+    ))
+
+    # barra colorida (de min até o valor atual)
+    ang_val_deg = np.degrees(_angulo(val))
+    if ang_val_deg < 180:
+        ax.add_patch(matplotlib.patches.Wedge(
+            (0, 0), 1.0, ang_val_deg, 180, width=espessura,
+            facecolor=COR_PRIMARIA, edgecolor="none",
+        ))
+
+    # ticks/rótulos do eixo
+    ticks = np.linspace(min_val, max_val, 5)
+    for t in ticks:
+        ang = _angulo(t)
+        x0, y0 = _ponto(1.0, ang)
+        x1, y1 = _ponto(1.07, ang)
+        ax.plot([x0, x1], [y0, y1], color=COR_EIXO, linewidth=1)
+        xt, yt = _ponto(1.16, ang)
+        ax.text(xt, yt, _formatar_numero(t), ha="center", va="center",
+                fontsize=8, color=COR_MUTED)
+
+    # linha(s) de corte
+    corte = NOTAS_DE_CORTE.get(var) if var else None
+    cortes_valores = []
+    if corte is not None:
+        if corte["tipo"] in ("min", "max"):
+            cortes_valores.append(corte["valor"])
+        elif corte["tipo"] == "faixa":
+            cortes_valores.extend([corte["min"], corte["max"]])
+
+    for cv in cortes_valores:
+        if min_val <= cv <= max_val:
+            ang = _angulo(cv)
+            x0, y0 = _ponto(1.0 - espessura, ang)
+            x1, y1 = _ponto(1.02, ang)
+            ax.plot([x0, x1], [y0, y1], color=COR_TEXTO, linewidth=3.2,
+                     solid_capstyle="butt")
+
+    # título
+    ax.text(0, 1.36, titulo, ha="center", va="bottom", fontsize=13,
+            fontweight="bold", color=COR_TEXTO_SECUNDARIO)
+
+    # valor atual
+    ax.text(0, -0.06, _formatar_numero(val), ha="center", va="top",
+            fontsize=22, color=COR_TEXTO)
+
+    # comparação com a avaliação anterior
+    variacao = variacao_percentual(val, valor_anterior)
+    if variacao is not None:
+        texto_comparacao = f"{_formatar_numero(valor_anterior)} ({variacao:+.1f}%)"
+        ax.text(0, -0.40, texto_comparacao, ha="center", va="top",
+                fontsize=11, color=COR_MUTED)
+
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", transparent=True)
+    plt.close(fig)
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def _radar_png(linha_dados, largura_px=520, altura_px=420, dpi=130):
+    """Versão em matplotlib do gráfico de Z-score (radar), pelo mesmo motivo
+    do _gauge_png: evita o Kaleido/Chromium no relatório em lote."""
+    categorias = [
+        "Flex Q", "IQT", "Rot Ext", "Rot Int",
+        "Ilio", "Reto Fem", "Dorsi", "Adutor",
+    ]
+    valores = [
+        safe(linha_dados.get("z_flex_q")),
+        safe(linha_dados.get("Z_iqt")),
+        safe(linha_dados.get("Z_rot_ex")),
+        safe(linha_dados.get("Z_rot_in")),
+        safe(linha_dados.get("Z_ilp")),
+        safe(linha_dados.get("Z_reto_femo")),
+        safe(linha_dados.get("Z_dorsi")),
+        safe(linha_dados.get("Z_adu")),
+    ]
+
+    n = len(categorias)
+    angulos = np.linspace(0, 2 * np.pi, n, endpoint=False).tolist()
+    valores_fechado = valores + valores[:1]
+    angulos_fechado = angulos + angulos[:1]
+
+    fig = plt.figure(figsize=(largura_px / 100, altura_px / 100), dpi=dpi)
+    ax = fig.add_subplot(111, polar=True)
+    fig.patch.set_alpha(0)
+    ax.set_facecolor(COR_SUPERFICIE)
+
+    ax.plot(angulos_fechado, valores_fechado, color=COR_PRIMARIA, linewidth=1.6)
+    ax.fill(angulos_fechado, valores_fechado, color=COR_PRIMARIA, alpha=0.25)
+
+    ax.set_xticks(angulos)
+    ax.set_xticklabels(categorias, color=COR_TEXTO_SECUNDARIO, fontsize=9)
+    ax.set_yticklabels([])
+    ax.grid(color=COR_GRADE, linewidth=0.8)
+    ax.spines["polar"].set_color(COR_GRADE)
+    ax.tick_params(colors=COR_TEXTO_SECUNDARIO)
+
+    fig.tight_layout(pad=1.2)
+
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", transparent=True)
+    plt.close(fig)
+    buf.seek(0)
+    return buf.getvalue()
+
+
 def montar_gauges(variaveis, dados_linha, dados_anteriores_linha):
     """Cria as figuras de gauge (valor + variação % vs. avaliação anterior)
     para uma lista de variáveis, a partir de uma linha de dados específica
     (permite reaproveitar para o atleta selecionado OU para qualquer outro
-    atleta, no caso do relatório em lote). Retorna [(var, nome, fig), ...]
-    — a lista segue sempre aos pares (direita, esquerda) do mesmo teste."""
+    atleta, no caso do relatório em lote). Retorna
+    [(var, nome, fig, valor, min_v, max_v, valor_anterior), ...] — a figura
+    Plotly é usada na tela; os dados crus (valor/min/max/valor_anterior) vêm
+    junto pra o PDF poder desenhar o mesmo gauge com matplotlib, sem
+    precisar do Kaleido. A lista segue sempre aos pares (direita, esquerda)
+    do mesmo teste."""
     figuras = []
 
     for item in variaveis:
@@ -488,11 +638,16 @@ def montar_gauges(variaveis, dados_linha, dados_anteriores_linha):
             var, nome = item
             min_v, max_v = 0, 100
 
+        valor = dados_linha.get(var)
         valor_anterior = dados_anteriores_linha.get(var) if dados_anteriores_linha is not None else None
         figuras.append((
             var,
             nome,
-            gauge(dados_linha.get(var), nome, min_v, max_v, valor_anterior, var=var),
+            gauge(valor, nome, min_v, max_v, valor_anterior, var=var),
+            valor,
+            min_v,
+            max_v,
+            valor_anterior,
         ))
 
     return figuras
@@ -526,7 +681,7 @@ def render_gauges(figuras):
             else:
                 colunas_gauges = st.columns(2)
 
-            for col, (_, nome, fig) in zip(colunas_gauges, par):
+            for col, (_, nome, fig, *_resto) in zip(colunas_gauges, par):
                 with col:
                     st.plotly_chart(fig, use_container_width=True)
 
@@ -1053,8 +1208,9 @@ def _adicionar_grade_imagens(pdf, figuras, largura_px=560, altura_px=340, escala
             pdf.image(ilustracao, x=x, y=y_centralizada, w=largura_imagem)
             x += largura_imagem + gap
 
-        for _, _, fig in par:
-            png = fig.to_image(format="png", width=largura_px, height=altura_px, scale=escala)
+        for var, nome, _fig, valor, min_v, max_v, valor_anterior in par:
+            png = _gauge_png(valor, nome, min_v, max_v, valor_anterior, var,
+                              largura_px=largura_px, altura_px=altura_px)
             y_centralizada = y_itens + (altura_linha_itens - altura_gauge) / 2
             pdf.image(io.BytesIO(png), x=x, y=y_centralizada, w=largura_gauge)
             x += largura_gauge + gap
@@ -1139,7 +1295,7 @@ def gerar_pdf(atleta, ano, av, dados, dados_anteriores, figuras_mob, figuras_fle
     largura_mm_radar = 110
     altura_mm_radar = largura_mm_radar * (420 / 520)
     titulo_secao("Z-score", altura_bloco_seguinte=altura_mm_radar)
-    png_radar = fig_radar.to_image(format="png", width=520, height=420, scale=1.0)
+    png_radar = _radar_png(dados, largura_px=520, altura_px=420)
     pdf.image(io.BytesIO(png_radar), x=(210 - largura_mm_radar) / 2, w=largura_mm_radar)
     pdf.set_y(pdf.get_y() + altura_mm_radar + 6)
 
@@ -1286,28 +1442,33 @@ def lesoes_do_atleta(nome_atleta):
     return lesoes
 
 
-# Quantos atletas processar por vez no relatório em lote. Processar todo
-# mundo de uma vez só numa chamada gigante é o que estourava a memória no
-# Render (cada atleta gera ~19 imagens via Kaleido, que vai acumulando
-# memória e não devolve sozinha). Processando só um GRUPO PEQUENO por vez,
-# e deixando o Streamlit reiniciar o script (st.rerun()) entre um grupo e
-# outro, a memória usada por cada grupo tem chance de ser liberada antes
-# do próximo começar — o pico de memória fica bem menor.
-TAMANHO_LOTE_RELATORIO_GERAL = 2
+# Quantos atletas processar por vez no relatório em lote. O motivo original
+# de processar aos poucos era o Kaleido/Chromium (usado pra "tirar print"
+# de cada gráfico e colocar no PDF): cada atleta chegou a gerar ~19 imagens
+# assim, e essa memória ia se acumulando e nunca era devolvida sozinha.
+#
+# A gente já tentou várias coisas pra isso (reiniciar o Kaleido entre
+# grupos, isolar cada atleta num processo separado) e todas falharam de
+# jeitos diferentes no Render. A correção de verdade foi trocar o MOTOR dos
+# gauges e do gráfico de Z-score: agora eles são desenhados com matplotlib
+# (_gauge_png/_radar_png), que não abre navegador nenhum e libera a memória
+# de verdade a cada imagem (plt.close). Isso tirou 17 das ~19 imagens por
+# atleta do Kaleido — só os 2 mapas de lesão (corpo frente/costas) ainda
+# usam Kaleido, bem mais leve. Um teste local gerando 20 PDFs em sequência
+# no mesmo processo mostrou memória praticamente ESTÁVEL (sem crescer a
+# cada atleta), bem diferente do padrão de antes.
+#
+# Mesmo assim, mantemos o processamento em grupos pequenos como segunda
+# camada de segurança, já que o Render é bem mais apertado de memória do
+# que este ambiente de teste.
+TAMANHO_LOTE_RELATORIO_GERAL = 4
 
 
 def gerar_pdfs_lote_atletas(ano, av, nomes_atletas):
     """Gera o PDF de um GRUPO PEQUENO de atletas (não todos de uma vez) e
     devolve um dict {nome_do_arquivo: bytes_do_pdf}, além da lista de
     quem não deu pra gerar (erro inesperado nesse atleta específico —
-    não derruba o lote inteiro).
-
-    OBS.: já tentamos reiniciar o processo do Kaleido entre grupos pra
-    liberar a memória acumulada por ele — no Render isso causou um crash
-    IMEDIATO (pior do que o problema original), então essa ideia foi
-    abandonada. A estratégia que sobrou é só reduzir o tamanho do grupo
-    e a resolução das imagens, pra tentar terminar antes da memória
-    acumulada estourar o limite."""
+    não derruba o lote inteiro)."""
     resultados = {}
     falharam = []
 
