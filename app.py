@@ -11,6 +11,7 @@ from datetime import datetime
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
+import plotly.io as pio
 from fpdf import FPDF
 from PIL import Image
 
@@ -1296,11 +1297,30 @@ def lesoes_do_atleta(nome_atleta):
 TAMANHO_LOTE_RELATORIO_GERAL = 4
 
 
+def _reiniciar_kaleido():
+    """O Kaleido (usado pra exportar os gauges/radar/mapa de lesões como
+    PNG dentro do PDF) mantém um processo Chromium aberto que vai
+    acumulando memória a cada imagem exportada, e nunca devolve essa
+    memória sozinho — mesmo entre reruns do Streamlit, já que é o MESMO
+    processo do servidor que continua rodando. A única forma de recuperar
+    essa memória de verdade é encerrar esse Chromium e deixar o Kaleido
+    abrir um novo. Chamado aqui só no INÍCIO de cada grupo pequeno de
+    atletas (nunca no meio de um loop) pra evitar qualquer problema de
+    concorrência. "Best-effort": se a versão instalada não tiver esse
+    método interno, simplesmente ignora."""
+    try:
+        pio.kaleido.scope._shutdown_kaleido()
+    except Exception:
+        pass
+
+
 def gerar_pdfs_lote_atletas(ano, av, nomes_atletas):
     """Gera o PDF de um GRUPO PEQUENO de atletas (não todos de uma vez) e
     devolve um dict {nome_do_arquivo: bytes_do_pdf}, além da lista de
     quem não deu pra gerar (erro inesperado nesse atleta específico —
     não derruba o lote inteiro)."""
+    _reiniciar_kaleido()
+
     resultados = {}
     falharam = []
 
