@@ -11,7 +11,6 @@ from datetime import datetime
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
-import plotly.io as pio
 from fpdf import FPDF
 from PIL import Image
 
@@ -991,7 +990,7 @@ def _garantir_espaco(pdf, altura_necessaria, margem_topo=15):
         pdf.set_y(margem_topo)
 
 
-def _adicionar_grade_imagens(pdf, figuras, largura_px=560, altura_px=340, escala=1.5):
+def _adicionar_grade_imagens(pdf, figuras, largura_px=560, altura_px=340, escala=1.0):
     """Desenha os gauges em pares (direita/esquerda de um mesmo teste), um
     bloco por teste — igual à tela: nome completo do teste como título e,
     numa linha só, a imagem ilustrativa (quando cadastrada em
@@ -1140,7 +1139,7 @@ def gerar_pdf(atleta, ano, av, dados, dados_anteriores, figuras_mob, figuras_fle
     largura_mm_radar = 110
     altura_mm_radar = largura_mm_radar * (420 / 520)
     titulo_secao("Z-score", altura_bloco_seguinte=altura_mm_radar)
-    png_radar = fig_radar.to_image(format="png", width=520, height=420, scale=1.5)
+    png_radar = fig_radar.to_image(format="png", width=520, height=420, scale=1.0)
     pdf.image(io.BytesIO(png_radar), x=(210 - largura_mm_radar) / 2, w=largura_mm_radar)
     pdf.set_y(pdf.get_y() + altura_mm_radar + 6)
 
@@ -1194,8 +1193,8 @@ def _adicionar_corpo_lesoes_pdf(pdf, lesoes_df, titulo_secao):
     altura_mm = largura_mm * (altura_png / largura_png)
 
     y = pdf.get_y() + 2
-    png_frente = fig_frente.to_image(format="png", width=largura_png, height=altura_png, scale=1.5)
-    png_costas = fig_costas.to_image(format="png", width=largura_png, height=altura_png, scale=1.5)
+    png_frente = fig_frente.to_image(format="png", width=largura_png, height=altura_png, scale=1.0)
+    png_costas = fig_costas.to_image(format="png", width=largura_png, height=altura_png, scale=1.0)
 
     pdf.image(io.BytesIO(png_frente), x=margem, y=y, w=largura_mm)
     pdf.image(io.BytesIO(png_costas), x=margem + largura_mm + 8, y=y, w=largura_mm)
@@ -1294,33 +1293,21 @@ def lesoes_do_atleta(nome_atleta):
 # e deixando o Streamlit reiniciar o script (st.rerun()) entre um grupo e
 # outro, a memória usada por cada grupo tem chance de ser liberada antes
 # do próximo começar — o pico de memória fica bem menor.
-TAMANHO_LOTE_RELATORIO_GERAL = 4
-
-
-def _reiniciar_kaleido():
-    """O Kaleido (usado pra exportar os gauges/radar/mapa de lesões como
-    PNG dentro do PDF) mantém um processo Chromium aberto que vai
-    acumulando memória a cada imagem exportada, e nunca devolve essa
-    memória sozinho — mesmo entre reruns do Streamlit, já que é o MESMO
-    processo do servidor que continua rodando. A única forma de recuperar
-    essa memória de verdade é encerrar esse Chromium e deixar o Kaleido
-    abrir um novo. Chamado aqui só no INÍCIO de cada grupo pequeno de
-    atletas (nunca no meio de um loop) pra evitar qualquer problema de
-    concorrência. "Best-effort": se a versão instalada não tiver esse
-    método interno, simplesmente ignora."""
-    try:
-        pio.kaleido.scope._shutdown_kaleido()
-    except Exception:
-        pass
+TAMANHO_LOTE_RELATORIO_GERAL = 2
 
 
 def gerar_pdfs_lote_atletas(ano, av, nomes_atletas):
     """Gera o PDF de um GRUPO PEQUENO de atletas (não todos de uma vez) e
     devolve um dict {nome_do_arquivo: bytes_do_pdf}, além da lista de
     quem não deu pra gerar (erro inesperado nesse atleta específico —
-    não derruba o lote inteiro)."""
-    _reiniciar_kaleido()
+    não derruba o lote inteiro).
 
+    OBS.: já tentamos reiniciar o processo do Kaleido entre grupos pra
+    liberar a memória acumulada por ele — no Render isso causou um crash
+    IMEDIATO (pior do que o problema original), então essa ideia foi
+    abandonada. A estratégia que sobrou é só reduzir o tamanho do grupo
+    e a resolução das imagens, pra tentar terminar antes da memória
+    acumulada estourar o limite."""
     resultados = {}
     falharam = []
 
