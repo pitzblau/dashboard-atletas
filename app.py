@@ -11,25 +11,8 @@ from datetime import datetime
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
-import plotly.io as pio
 from fpdf import FPDF
 from PIL import Image
-
-
-def _reiniciar_kaleido():
-    """O Kaleido (usado pra exportar os gauges/radar/mapa de lesões como
-    PNG dentro do PDF) mantém um processo Chromium aberto que vai
-    acumulando memória a cada imagem exportada — num servidor com pouca
-    RAM (como o plano gratuito do Render), gerar o relatório de TODOS os
-    atletas de uma vez pode estourar o limite de memória e derrubar o
-    app no meio do processo. Reiniciar esse processo periodicamente
-    libera a memória acumulada. Função "best-effort": se a versão do
-    Kaleido instalada não tiver esse método interno, simplesmente ignora
-    (não quebra a geração do relatório por causa disso)."""
-    try:
-        pio.kaleido.scope._shutdown_kaleido()
-    except Exception:
-        pass
 
 # -----------------------------------------------------------------------
 # PALETA (sem azul — cores do clube: vermelho, preto, branco, cinza neutro)
@@ -1332,11 +1315,8 @@ def gerar_relatorios_todos_atletas(ano, av):
             gerados += 1
 
             # Libera a memória das figuras/PDF desse atleta antes de passar
-            # pro próximo — essencial num servidor com pouca RAM (ver
-            # comentário de _reiniciar_kaleido() acima).
+            # pro próximo — essencial num servidor com pouca RAM.
             del figuras_mob_a, figuras_flex_a, fig_radar_a, pdf_bytes, linha, linha_anterior
-            if (i + 1) % 3 == 0:
-                _reiniciar_kaleido()
             gc.collect()
 
     buffer_zip.seek(0)
