@@ -1,6 +1,5 @@
 import gc
 import io
-import multiprocessing
 import os
 import re
 import textwrap
@@ -1287,85 +1286,47 @@ def lesoes_do_atleta(nome_atleta):
     return lesoes
 
 
-def _gerar_pdf_atleta_processo(nome_atleta, ano, av, fila):
-    """Roda DENTRO DE UM PROCESSO FILHO separado (ver gerar_relatorios_
-    todos_atletas) — gera o PDF de um único atleta e manda o resultado de
-    volta pela fila. Faz isso num processo à parte (em vez de direto no
-    processo principal do Streamlit) porque o Kaleido, usado pra exportar
-    os gauges/radar/mapa de lesões como PNG, vai acumulando memória a
-    cada imagem e nunca devolve essa memória sozinho — nem com gc.collect().
-    Isolando cada atleta no seu próprio processo, quando ele termina o
-    sistema operacional recupera TODA a memória usada (vazamento do
-    Kaleido incluso), não só a desse atleta."""
-    try:
-        df_atleta = df_avaliacao[df_avaliacao["Nome"] == nome_atleta]
-        resultado = preparar_dados_relatorio(df_atleta, ano, av)
-        if resultado is None:
-            fila.put(("pulado", None))
-            return
-
-        linha, linha_anterior, figuras_mob_a, figuras_flex_a, fig_radar_a = resultado
-        lesoes_a = lesoes_do_atleta(nome_atleta)
-
-        pdf_bytes = gerar_pdf(
-            nome_atleta, ano, av, linha, linha_anterior,
-            figuras_mob_a, figuras_flex_a, fig_radar_a, lesoes_a,
-        )
-        fila.put(("ok", pdf_bytes))
-    except Exception as e:
-        fila.put(("erro", str(e)))
+# Quantos atletas processar por vez no relatório em lote. Processar todo
+# mundo de uma vez só numa chamada gigante é o que estourava a memória no
+# Render (cada atleta gera ~19 imagens via Kaleido, que vai acumulando
+# memória e não devolve sozinha). Processando só um GRUPO PEQUENO por vez,
+# e deixando o Streamlit reiniciar o script (st.rerun()) entre um grupo e
+# outro, a memória usada por cada grupo tem chance de ser liberada antes
+# do próximo começar — o pico de memória fica bem menor.
+TAMANHO_LOTE_RELATORIO_GERAL = 4
 
 
-def gerar_relatorios_todos_atletas(ano, av, timeout_por_atleta=180):
-    """Gera um PDF por atleta que tenha dados para o Ano/Avaliação
-    selecionados, e empacota tudo num único .zip para download.
-
-    Cada atleta é processado num processo separado (ver
-    _gerar_pdf_atleta_processo) — isso evita que a memória vá se
-    acumulando atleta após atleta (o que, num servidor com pouca RAM
-    como o plano gratuito do Render, derrubava o app no meio do
-    processo). Se algum atleta travar ou estourar memória sozinho, só
-    ele é pulado — o relatório dos demais continua normalmente."""
-    atletas_no_filtro = df_avaliacao[
-        (df_avaliacao["Ano"] == ano) & (df_avaliacao["Av"] == av)
-    ]["Nome"].dropna().unique()
-
-    buffer_zip = io.BytesIO()
-    gerados = 0
+def gerar_pdfs_lote_atletas(ano, av, nomes_atletas):
+    """Gera o PDF de um GRUPO PEQUENO de atletas (não todos de uma vez) e
+    devolve um dict {nome_do_arquivo: bytes_do_pdf}, além da lista de
+    quem não deu pra gerar (erro inesperado nesse atleta específico —
+    não derruba o lote inteiro)."""
+    resultados = {}
     falharam = []
 
-    ctx = multiprocessing.get_context("fork")
-
-    with zipfile.ZipFile(buffer_zip, "w", zipfile.ZIP_DEFLATED) as zf:
-        for nome_atleta in atletas_no_filtro:
-            fila = ctx.Queue()
-            processo = ctx.Process(
-                target=_gerar_pdf_atleta_processo,
-                args=(nome_atleta, ano, av, fila),
-            )
-            processo.start()
-
-            try:
-                status, payload = fila.get(timeout=timeout_por_atleta)
-            except Exception:
-                status, payload = "timeout", None
-
-            processo.join(timeout=10)
-            if processo.is_alive():
-                processo.terminate()
-                processo.join()
-
-            if status == "ok":
-                nome_arquivo = f"{str(nome_atleta).replace(' ', '_')}_{ano}_{av}.pdf"
-                zf.writestr(nome_arquivo, payload)
-                gerados += 1
-            elif status == "pulado":
+    for nome_atleta in nomes_atletas:
+        try:
+            df_atleta = df_avaliacao[df_avaliacao["Nome"] == nome_atleta]
+            resultado = preparar_dados_relatorio(df_atleta, ano, av)
+            if resultado is None:
                 continue
-            else:
-                falharam.append(str(nome_atleta))
 
-    buffer_zip.seek(0)
-    return buffer_zip.getvalue(), gerados, falharam
+            linha, linha_anterior, figuras_mob_a, figuras_flex_a, fig_radar_a = resultado
+            lesoes_a = lesoes_do_atleta(nome_atleta)
+
+            pdf_bytes = gerar_pdf(
+                nome_atleta, ano, av, linha, linha_anterior,
+                figuras_mob_a, figuras_flex_a, fig_radar_a, lesoes_a,
+            )
+            nome_arquivo = f"{str(nome_atleta).replace(' ', '_')}_{ano}_{av}.pdf"
+            resultados[nome_arquivo] = pdf_bytes
+
+            del figuras_mob_a, figuras_flex_a, fig_radar_a, pdf_bytes, linha, linha_anterior
+        except Exception:
+            falharam.append(str(nome_atleta))
+
+    gc.collect()
+    return resultados, falharam
 
 
 # Os 8 testes mostrados no relatório geral (mesma ordem Mobilidade ->
@@ -1654,11 +1615,13 @@ if "pdf_bytes" not in st.session_state:
     st.session_state.pdf_bytes = None
     st.session_state.pdf_chave = None
 
-if "zip_bytes" not in st.session_state:
-    st.session_state.zip_bytes = None
-    st.session_state.zip_chave = None
-    st.session_state.zip_qtd = 0
-    st.session_state.zip_falharam = []
+if "lote_chave" not in st.session_state:
+    st.session_state.lote_chave = None
+    st.session_state.lote_pendentes = None    # None = nenhum lote em andamento
+    st.session_state.lote_feitos = {}         # {nome_arquivo: pdf_bytes}
+    st.session_state.lote_falharam = []
+    st.session_state.lote_zip_pronto = None
+    st.session_state.lote_qtd_gerados = 0
 
 if "geral_bytes" not in st.session_state:
     st.session_state.geral_bytes = None
@@ -1686,27 +1649,83 @@ with col_btn_individual:
         st.caption("O filtro mudou desde o último relatório gerado — clique em \"Gerar relatório em PDF\" de novo para atualizar.")
 
 with col_btn_lote:
-    if st.button("📦 Gerar relatórios de TODOS os atletas (Ano/Avaliação atual)"):
-        with st.spinner("Gerando relatórios de todos os atletas — isso pode levar alguns minutos..."):
-            zip_bytes, qtd, falharam = gerar_relatorios_todos_atletas(ano, av)
-            st.session_state.zip_bytes = zip_bytes
-            st.session_state.zip_chave = f"{ano}|{av}"
-            st.session_state.zip_qtd = qtd
-            st.session_state.zip_falharam = falharam
+    chave_lote_atual = f"{ano}|{av}"
 
-    if st.session_state.zip_bytes is not None and st.session_state.zip_chave == f"{ano}|{av}":
+    # Filtro mudou desde o último lote -> descarta o progresso anterior
+    if st.session_state.lote_chave != chave_lote_atual:
+        st.session_state.lote_chave = chave_lote_atual
+        st.session_state.lote_pendentes = None
+        st.session_state.lote_feitos = {}
+        st.session_state.lote_falharam = []
+        st.session_state.lote_zip_pronto = None
+        st.session_state.lote_qtd_gerados = 0
+
+    if st.session_state.lote_pendentes is None and st.session_state.lote_zip_pronto is None:
+        if st.button("📦 Gerar relatórios de TODOS os atletas (Ano/Avaliação atual)"):
+            todos_atletas = sorted(
+                df_avaliacao[
+                    (df_avaliacao["Ano"] == ano) & (df_avaliacao["Av"] == av)
+                ]["Nome"].dropna().unique()
+            )
+            st.session_state.lote_pendentes = todos_atletas
+            st.session_state.lote_feitos = {}
+            st.session_state.lote_falharam = []
+            st.rerun()
+
+    elif st.session_state.lote_pendentes:
+        # Ainda tem atleta pra processar: faz só um GRUPO PEQUENO por vez
+        # (ver TAMANHO_LOTE_RELATORIO_GERAL) e reinicia a página — isso
+        # evita que a memória de todos os atletas se acumule numa única
+        # chamada gigante, que era o que derrubava o app no Render.
+        pendentes = st.session_state.lote_pendentes
+        total = len(pendentes) + len(st.session_state.lote_feitos) + len(st.session_state.lote_falharam)
+        ja_feitos = len(st.session_state.lote_feitos) + len(st.session_state.lote_falharam)
+
+        st.progress(
+            ja_feitos / total if total else 0,
+            text=f"Gerando relatórios... {ja_feitos}/{total} atletas processados",
+        )
+
+        grupo_atual = pendentes[:TAMANHO_LOTE_RELATORIO_GERAL]
+        resto = pendentes[TAMANHO_LOTE_RELATORIO_GERAL:]
+
+        resultados, falharam = gerar_pdfs_lote_atletas(ano, av, grupo_atual)
+        st.session_state.lote_feitos.update(resultados)
+        st.session_state.lote_falharam.extend(falharam)
+        st.session_state.lote_pendentes = resto
+        st.rerun()
+
+    else:
+        # Todos os grupos foram processados — monta o zip final
+        if st.session_state.lote_zip_pronto is None:
+            buffer_zip = io.BytesIO()
+            with zipfile.ZipFile(buffer_zip, "w", zipfile.ZIP_DEFLATED) as zf:
+                for nome_arquivo, pdf_bytes in st.session_state.lote_feitos.items():
+                    zf.writestr(nome_arquivo, pdf_bytes)
+            buffer_zip.seek(0)
+            st.session_state.lote_qtd_gerados = len(st.session_state.lote_feitos)
+            st.session_state.lote_zip_pronto = buffer_zip.getvalue()
+            st.session_state.lote_feitos = {}  # já foram pro zip, libera a memória
+            gc.collect()
+
         st.download_button(
-            label=f"⬇️ Baixar {st.session_state.zip_qtd} relatórios (.zip)",
-            data=st.session_state.zip_bytes,
+            label=f"⬇️ Baixar {st.session_state.lote_qtd_gerados} relatórios (.zip)",
+            data=st.session_state.lote_zip_pronto,
             file_name=f"relatorios_{ano}_{av}.zip",
             mime="application/zip",
         )
-        if st.session_state.get("zip_falharam"):
+        if st.session_state.lote_falharam:
             st.warning(
                 "Não foi possível gerar o relatório de: "
-                + ", ".join(st.session_state.zip_falharam)
+                + ", ".join(st.session_state.lote_falharam)
                 + " — tente gerar o PDF desses atletas individualmente."
             )
+        if st.button("Gerar de novo"):
+            st.session_state.lote_pendentes = None
+            st.session_state.lote_feitos = {}
+            st.session_state.lote_falharam = []
+            st.session_state.lote_zip_pronto = None
+            st.rerun()
 
 with col_btn_geral:
     if st.button("📊 Gerar relatório geral (Ano/Avaliação atual)"):
