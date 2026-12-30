@@ -1,3 +1,4 @@
+import gc
 import io
 import os
 import re
@@ -10,8 +11,25 @@ from datetime import datetime
 import streamlit as st
 import pandas as pd
 import plotly.graph_objects as go
+import plotly.io as pio
 from fpdf import FPDF
 from PIL import Image
+
+
+def _reiniciar_kaleido():
+    """O Kaleido (usado pra exportar os gauges/radar/mapa de lesões como
+    PNG dentro do PDF) mantém um processo Chromium aberto que vai
+    acumulando memória a cada imagem exportada — num servidor com pouca
+    RAM (como o plano gratuito do Render), gerar o relatório de TODOS os
+    atletas de uma vez pode estourar o limite de memória e derrubar o
+    app no meio do processo. Reiniciar esse processo periodicamente
+    libera a memória acumulada. Função "best-effort": se a versão do
+    Kaleido instalada não tiver esse método interno, simplesmente ignora
+    (não quebra a geração do relatório por causa disso)."""
+    try:
+        pio.kaleido.scope._shutdown_kaleido()
+    except Exception:
+        pass
 
 # -----------------------------------------------------------------------
 # PALETA (sem azul — cores do clube: vermelho, preto, branco, cinza neutro)
@@ -989,7 +1007,7 @@ def _garantir_espaco(pdf, altura_necessaria, margem_topo=15):
         pdf.set_y(margem_topo)
 
 
-def _adicionar_grade_imagens(pdf, figuras, largura_px=560, altura_px=340, escala=2):
+def _adicionar_grade_imagens(pdf, figuras, largura_px=560, altura_px=340, escala=1.5):
     """Desenha os gauges em pares (direita/esquerda de um mesmo teste), um
     bloco por teste — igual à tela: nome completo do teste como título e,
     numa linha só, a imagem ilustrativa (quando cadastrada em
@@ -1138,7 +1156,7 @@ def gerar_pdf(atleta, ano, av, dados, dados_anteriores, figuras_mob, figuras_fle
     largura_mm_radar = 110
     altura_mm_radar = largura_mm_radar * (420 / 520)
     titulo_secao("Z-score", altura_bloco_seguinte=altura_mm_radar)
-    png_radar = fig_radar.to_image(format="png", width=520, height=420, scale=2)
+    png_radar = fig_radar.to_image(format="png", width=520, height=420, scale=1.5)
     pdf.image(io.BytesIO(png_radar), x=(210 - largura_mm_radar) / 2, w=largura_mm_radar)
     pdf.set_y(pdf.get_y() + altura_mm_radar + 6)
 
@@ -1192,8 +1210,8 @@ def _adicionar_corpo_lesoes_pdf(pdf, lesoes_df, titulo_secao):
     altura_mm = largura_mm * (altura_png / largura_png)
 
     y = pdf.get_y() + 2
-    png_frente = fig_frente.to_image(format="png", width=largura_png, height=altura_png, scale=2)
-    png_costas = fig_costas.to_image(format="png", width=largura_png, height=altura_png, scale=2)
+    png_frente = fig_frente.to_image(format="png", width=largura_png, height=altura_png, scale=1.5)
+    png_costas = fig_costas.to_image(format="png", width=largura_png, height=altura_png, scale=1.5)
 
     pdf.image(io.BytesIO(png_frente), x=margem, y=y, w=largura_mm)
     pdf.image(io.BytesIO(png_costas), x=margem + largura_mm + 8, y=y, w=largura_mm)
@@ -1296,7 +1314,7 @@ def gerar_relatorios_todos_atletas(ano, av):
     gerados = 0
 
     with zipfile.ZipFile(buffer_zip, "w", zipfile.ZIP_DEFLATED) as zf:
-        for nome_atleta in atletas_no_filtro:
+        for i, nome_atleta in enumerate(atletas_no_filtro):
             df_atleta = df_avaliacao[df_avaliacao["Nome"] == nome_atleta]
             resultado = preparar_dados_relatorio(df_atleta, ano, av)
             if resultado is None:
@@ -1312,6 +1330,14 @@ def gerar_relatorios_todos_atletas(ano, av):
             nome_arquivo = f"{str(nome_atleta).replace(' ', '_')}_{ano}_{av}.pdf"
             zf.writestr(nome_arquivo, pdf_bytes)
             gerados += 1
+
+            # Libera a memória das figuras/PDF desse atleta antes de passar
+            # pro próximo — essencial num servidor com pouca RAM (ver
+            # comentário de _reiniciar_kaleido() acima).
+            del figuras_mob_a, figuras_flex_a, fig_radar_a, pdf_bytes, linha, linha_anterior
+            if (i + 1) % 3 == 0:
+                _reiniciar_kaleido()
+            gc.collect()
 
     buffer_zip.seek(0)
     return buffer_zip.getvalue(), gerados
